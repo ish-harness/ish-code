@@ -12,7 +12,19 @@ cargo build --release
 export OPENAI_API_KEY=...
 ./target/release/ish-code code --workspace . --mode ask
 ./target/release/ish-code run "Summarize this workspace" --workspace . --mode readonly
+./target/release/ish-code run --task-file ./task.md --workspace . --model gpt-4o-mini --mode auto --output-format json
+cat ./task.md | ./target/release/ish-code run --task-file - --workspace . --model gpt-4o-mini --output-format json
 ```
+
+`run` is the headless task interface: `ish-code` builds the Rust coding agent,
+mounts its workspace tools, and runs the model/tool loop. Pass one inline prompt
+or `--task-file`; use `--task-file -` to read the task from standard input. JSON
+mode writes the serialized Rust `AgentResult` to stdout, while diagnostics go
+to stderr and failures exit nonzero. A benchmark adapter can launch one process
+per task, provide the same task/workspace/model configuration to each arm, and
+grade the resulting workspace independently. Measure process wall time around
+the entire command; `AgentResult` duration and model-call usage are separate
+measurements, and their difference is not pure harness CPU time.
 
 The CLI supports `code`, `run`, `eval`, `serve-acp`, and `serve-mcp`. Shared
 options include `--workspace`, `--model`, `--mode auto|ask|readonly`,

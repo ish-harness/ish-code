@@ -9,7 +9,7 @@ import TabItem from '@theme/TabItem';
 
 # Sandboxing and Permissions
 
-Coding agents operate inside workspace boundaries, enforce explicit allow/deny file rules, verify outbound domain access, and mask secrets before payloads leave the runtime or reach logs.
+Coding agents can apply file-operation rules and mask values that the application has registered. These controls do not make an ordinary shell command a filesystem or network sandbox.
 
 ## CLI permission modes
 
@@ -27,32 +27,37 @@ For a headless `ask` run, mutations are declined because there is no terminal re
 
 ## Workspace file tools
 
-All file tools (`read_file`, `write_file`, `edit_file`, `delete_file`, `list_dir`, `glob`, `grep`) resolve paths strictly inside the configured workspace root via `LocalSandbox` / `Sandbox`.
+Workspace file tools (`read_file`, `write_file`, `edit_file`, `delete_file`, `list_dir`, `glob`, `grep`) resolve paths inside the configured workspace root. The ordinary `execute` tool only sets the process working directory and limits execution; it does not restrict the process from reading other host files or using the network. Use `KernelSandbox` or, for untrusted code, a container or VM with a minimal filesystem.
 
 ## Network and secrets
 
-`NetworkPolicy` / `SecurityClient.checkDomain` validates hostnames against allowlists before outbound requests, and `SecretMasker` redacts registered secrets in text outputs.
+`SecurityClient.checkDomain` (TypeScript, Go, C#, and Java) and Rust's `check_network_domain` return a hostname allowlist decision. They do not intercept requests, resolve DNS, constrain redirects, or filter traffic. Ports are not part of the decision. Treat the result as an application check, not an egress boundary. The Python SDK has no typed `NetworkPolicy`; do not import one. `SecretMasker` redacts values that the application explicitly registered; it does not discover every secret automatically.
+
+The Rust-managed `web.fetch_page` operation is a separate HTTP path: it resolves
+and pins each destination, rejects non-public addresses by default, disables
+automatic redirects, and validates every redirect target before following it.
+It does not provide a configurable public-host allowlist or constrain shell
+traffic. When untrusted code needs restricted network access, enforce egress at
+the container or VM boundary and block direct connections around the gateway.
 
 ## Programmatic safety controls across SDKs
 
-Combine `PermissionsManager`, domain checks (`NetworkPolicy` / `SecurityClient` / `check_network_domain`), and `SecretMasker` across all six SDKs:
+Combine `PermissionsManager` and `SecretMasker` with the Rust-backed hostname decision helper where your SDK exposes it. A hostname decision alone does not secure outbound traffic:
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
 
 ```python
-from ish import NetworkPolicy, PermissionRule, PermissionsManager, SecretMasker
+from ish import PermissionRule, PermissionsManager, SecretMasker
 
 permissions = PermissionsManager(
     rules=[PermissionRule(paths=[".env*", "secrets/**"], operations=["read", "write"], mode="deny")],
     default_mode="allow",
 )
-network = NetworkPolicy(allowed_domains=["api.github.com"], default_action="deny")
 masker = SecretMasker()
 masker.register("ghp_example_token", provenance="env")
 
 print("Read .env allowed:", permissions.check("read", ".env"))
-print("Domain allowed:", network.is_allowed("https://api.github.com/repos/org/app"))
 print("Masked:", masker.mask("Authorization: Bearer ghp_example_token"))
 ```
 
@@ -74,7 +79,7 @@ const masker = new SecretMasker(client, ["ghp_example_token"]);
 try {
   console.log("Read .env allowed:", permissions.check("read", ".env"));
   console.log(
-    "Domain allowed:",
+    "Domain allowed (decision only):",
     security.checkDomain("https://api.github.com/repos/org/app", ["api.github.com"], false),
   );
   console.log("Masked:", masker.mask("Authorization: Bearer ghp_example_token"));
