@@ -2,7 +2,7 @@ use ish_code::agent::{create_coding_agent, CodingAgent, CodingAgentOptions};
 use ish_data_plane::types::{ChatMessage, StreamEvent};
 use ish_models::OpenAIModel;
 use serde_json::{json, Value};
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::Arc;
@@ -23,20 +23,26 @@ struct Options {
 }
 
 fn parse_options() -> Result<Options, String> {
-    let mut args = std::env::args().skip(1).peekable();
+    parse_options_from(std::env::args().skip(1))
+}
+
+fn parse_options_from(args: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut args = args.peekable();
     let command = if args.peek().is_some_and(|arg| !arg.starts_with('-')) {
         args.next().unwrap()
     } else {
         "code".into()
     };
-    let prompt = if command == "run" || command == "eval" {
+    let mut prompt = if (command == "run" || command == "eval")
+        && args.peek().is_some_and(|arg| !arg.starts_with('-'))
+    {
         args.next()
     } else {
         None
     };
     let mut out = Options {
         command,
-        prompt,
+        prompt: None,
         workspace: std::env::current_dir().map_err(|e| e.to_string())?,
         model: std::env::var("ISH_MODEL")
             .or_else(|_| std::env::var("OPENAI_MODEL"))
@@ -67,6 +73,31 @@ fn parse_options() -> Result<Options, String> {
                     _ => return Err("--output-format must be text or json".into()),
                 }
             }
+            "--task-file" => {
+                if out.command != "run" {
+                    return Err("--task-file is only supported by the run command".into());
+                }
+                if prompt.is_some() {
+                    return Err("provide either a run prompt or --task-file, not both".into());
+                }
+                let path = args
+                    .next()
+                    .ok_or("--task-file requires a path or '-' for stdin")?;
+                let contents = if path == "-" {
+                    let mut contents = String::new();
+                    io::stdin()
+                        .read_to_string(&mut contents)
+                        .map_err(|error| format!("could not read task from stdin: {error}"))?;
+                    contents
+                } else {
+                    std::fs::read_to_string(&path)
+                        .map_err(|error| format!("could not read task file '{path}': {error}"))?
+                };
+                if contents.trim().is_empty() {
+                    return Err("task input must not be empty".into());
+                }
+                prompt = Some(contents);
+            }
             "--subagents" => out.subagents = true,
             "--no-subagents" => out.subagents = false,
             "--planner" => out.planner = true,
@@ -82,6 +113,10 @@ fn parse_options() -> Result<Options, String> {
             "--help" | "-h" => out.command = "help".into(),
             other => return Err(format!("unknown argument: {other}")),
         }
+    }
+    out.prompt = prompt;
+    if out.command == "run" && out.prompt.is_none() {
+        return Err("run requires a prompt or --task-file <path|->".into());
     }
     Ok(out)
 }
@@ -446,7 +481,7 @@ async fn main() {
     let result = async {
         let options = parse_options()?;
         if options.command == "help" {
-            println!("ish-code [code] | run <prompt> | eval <jsonl> | serve-acp | serve-mcp\n --workspace PATH --model MODEL --mode auto|ask|readonly --output-format text|json\n --subagents/--no-subagents --planner/--no-planner --max-turns N --db PATH");
+            println!("ish-code [code] | run <prompt> | run --task-file <path|-> | eval <jsonl> | serve-acp | serve-mcp\n\nHeadless task run:\n  ish-code run --task-file TASK.md --workspace DIR --model MODEL --mode auto --output-format json\n  cat TASK.md | ish-code run --task-file - --workspace DIR --model MODEL --output-format json\n\nOptions:\n  --workspace, -w PATH\n  --model MODEL (or ISH_MODEL / OPENAI_MODEL / AZURE_AI_MODEL)\n  --mode auto|ask|readonly\n  --task-file PATH|-, --output-format text|json\n  --subagents/--no-subagents, --planner/--no-planner\n  --max-turns N, --db PATH");
             return Ok(());
         }
         let agent = make_agent(&options)?;
@@ -471,6 +506,73 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn headless_run_loads_task_file_and_json_mode() {
+        let root = std::env::temp_dir().join(format!("ish-code-task-{}", trace_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let task_path = root.join("task.md");
+        std::fs::write(&task_path, "Update the greeting and run its tests.\n").unwrap();
+        let workspace = root.join("workspace");
+        let options = parse_options_from(
+            [
+                "run".to_string(),
+                "--task-file".to_string(),
+                task_path.to_string_lossy().into_owned(),
+                "--workspace".to_string(),
+                workspace.to_string_lossy().into_owned(),
+                "--model".to_string(),
+                "test-model".to_string(),
+                "--output-format".to_string(),
+                "json".to_string(),
+            ]
+            .into_iter(),
+        )
+        .unwrap();
+        assert_eq!(options.command, "run");
+        assert_eq!(
+            options.prompt.as_deref(),
+            Some("Update the greeting and run its tests.\n")
+        );
+        assert_eq!(options.workspace, workspace);
+        assert_eq!(options.model, "test-model");
+        assert!(options.output_json);
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn headless_run_rejects_missing_empty_and_conflicting_task_input() {
+        let missing = parse_options_from(["run".into()].into_iter()).unwrap_err();
+        assert!(missing.contains("run requires a prompt"));
+
+        let root = std::env::temp_dir().join(format!("ish-code-empty-task-{}", trace_id()));
+        std::fs::create_dir_all(&root).unwrap();
+        let task_path = root.join("empty.md");
+        std::fs::write(&task_path, " \n\t").unwrap();
+        let empty = parse_options_from(
+            [
+                "run".into(),
+                "--task-file".into(),
+                task_path.to_string_lossy().into_owned(),
+            ]
+            .into_iter(),
+        )
+        .unwrap_err();
+        assert!(empty.contains("must not be empty"));
+
+        let conflict = parse_options_from(
+            [
+                "run".into(),
+                "inline prompt".into(),
+                "--task-file".into(),
+                task_path.to_string_lossy().into_owned(),
+            ]
+            .into_iter(),
+        )
+        .unwrap_err();
+        assert!(conflict.contains("either a run prompt or --task-file"));
+        std::fs::remove_dir_all(root).unwrap();
+    }
 
     fn run_git(root: &PathBuf, args: &[&str]) {
         let status = Command::new("git")
