@@ -1,9 +1,12 @@
-# ish-code
+# ISH Code (`ish-code`)
 
-`ish-code` is the standalone native Rust coding-agent CLI for ISh. It uses the
-general agent runtime from the sibling `ish-harness` workspace, while keeping
+ISH Code is the standalone Rust coding-agent CLI for **ISH (Isolated State
+Harness)**. It uses the general agent runtime from the
+[`ish-harness` repository](https://github.com/ish-harness/ish-harness), while keeping
 workspace discovery, coding tools, terminal approvals, and IDE stdio entry
 points out of the six general-purpose SDKs.
+
+For CLI installation and usage documentation, see the [ISH Code guide](https://ish-harness.github.io/docs/ish-code).
 
 ## Install
 
