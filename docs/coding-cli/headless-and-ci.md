@@ -9,15 +9,37 @@ import TabItem from '@theme/TabItem';
 
 # Headless Execution and JSON Output
 
-Run non-interactive single-prompt tasks in CI pipelines using `ish-code run`:
+Run a non-interactive task in CI with `ish-code run`. This example spells out
+all options accepted by the headless `run` command:
 
 ```bash
-ish-code run "Run checks and summarize failures." \
-  --workspace . \
-  --mode readonly \
-  --max-turns 8 \
-  --output-format json
+export OPENAI_API_KEY="..."
+ish-code run \
+  --task-file ./task.md \
+  --workspace ./workspace \
+  --model gpt-4o-mini \
+  --mode auto \
+  --output-format json \
+  --subagents \
+  --planner \
+  --max-turns 25 \
+  --db ./ish-run.sqlite
 ```
+
+You can pass the task inline instead of using `--task-file`; use `--task-file -`
+to read from standard input. The inline task and `--task-file` cannot be used
+together. The workspace defaults to the current directory. Model selection
+defaults to `ISH_MODEL`, `OPENAI_MODEL`, `AZURE_AI_MODEL`, then `gpt-4o-mini`.
+The default mode is `auto`; subagents and planning are enabled by default, and
+the maximum is 25 turns. Use `--no-subagents` or `--no-planner` to turn those
+features off. `--db` is optional and selects a SQLite persistence file. Output
+defaults to text; `json` emits the serialized agent result.
+
+`auto` permits writes and host-shell execution without asking first, so use a
+disposable workspace. In headless `ask` mode, gated operations are declined
+because there is no terminal reviewer. `readonly` does not mount mutation or
+process tools. Set `OPENAI_BASE_URL` to use another OpenAI-compatible endpoint;
+the CLI reads credentials from `OPENAI_API_KEY` or `AZURE_AI_API_KEY`.
 
 ## JSON output
 
