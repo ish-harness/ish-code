@@ -5,7 +5,24 @@ general agent runtime from the sibling `ish-harness` workspace, while keeping
 workspace discovery, coding tools, terminal approvals, and IDE stdio entry
 points out of the six general-purpose SDKs.
 
-## Build and run
+## Install
+
+The installer builds the CLI from the public `ish-code` and `ish-harness` source
+repositories on macOS or Linux. It requires Git and Rust 1.97 or newer, and
+installs to `~/.local/bin` without using `sudo`. The script does not modify
+shell startup files.
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/ish-harness/ish-code/main/install.sh | sh
+export PATH="$HOME/.local/bin:$PATH"
+ish-code --help
+```
+
+Set `ISH_CODE_INSTALL_DIR` to choose a different install directory. For
+reproducible source builds, `ISH_CODE_REF` and `ISH_HARNESS_REF` select the
+Git branch or tag to build.
+
+## Build from source
 
 ```sh
 cargo build --release
