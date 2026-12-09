@@ -9,50 +9,71 @@ import TabItem from '@theme/TabItem';
 
 # Subagents and Planning
 
-For large repository changes, `ish` delegates isolated sub-tasks to child agents and tracks multi-step progress in a structured `Plan`.
+For large repository changes, `ish` hands isolated sub-tasks to child agents
+and tracks multi-step progress in a structured plan.
 
 ## CLI child agents and planning
 
-In `ish-code`, subagents and planning are enabled by default (`--subagents`, `--planner`) and the plan can be inspected interactively with `/plan`:
+In `ish-code`, subagents and planning are on by default (`--subagents`,
+`--planner`). Use `/plan` in the REPL to see the plan:
 
 ```bash
 ish-code code --workspace . --subagents --planner
 ```
 
-Disable either feature for simpler single-agent loops with `--no-subagents` or `--no-planner`.
+For a simpler single-agent loop, turn either off with `--no-subagents` or
+`--no-planner`.
 
 ## Programmatic subagents and plans across SDKs
 
-Wire structured plans (`Plan` / `PlanState` and `update_plan` tools) alongside Rust-owned child `Subagent` delegation across all six SDKs:
+Every SDK pairs a structured plan with Rust-owned subagent delegation:
+
+| SDK | Plan | `update_plan` tool | Subagents |
+| --- | --- | --- | --- |
+| Python | `Plan` | host `@tool` that calls `plan.update_steps` | `Agent(subagents=[...])` |
+| TypeScript | `Plan` | `plan.agentTools()` | `subagents` run option |
+| Rust | `PlanState` | `PlanState::update_steps` | `prepare_task_prompt` for child tasks |
+| Go, C#, Java | `PlanHandle` from `PlanCreateHandle` | `plan.AgentTools()` | `AgentRunRequest` subagents |
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
 
 ```python
 import asyncio
-from ish import Agent, OpenAICompatibleModel, PlanningInterceptor
-from ish.primitives.interceptors import Plan
+from ish import Agent, OpenAICompatibleModel, Plan, tool
+
+plan = Plan(
+    steps=[
+        {"id": "1", "description": "Review auth diff", "status": "in_progress"},
+        {"id": "2", "description": "Run test suite", "status": "pending"},
+    ]
+)
+print(plan.to_markdown())
+
+@tool(
+    name="update_plan",
+    description="Replace the plan steps (id, description, status).",
+    parameters_schema={
+        "type": "object",
+        "properties": {"steps": {"type": "array", "items": {"type": "object"}}},
+        "required": ["steps"],
+    },
+)
+async def update_plan(steps: list[dict]) -> str:
+    plan.update_steps(steps)
+    return plan.to_markdown()
 
 async def main() -> None:
-    plan = Plan(
-        steps=[
-            {"id": "1", "description": "Review auth diff", "status": "in_progress"},
-            {"id": "2", "description": "Run test suite", "status": "pending"},
-        ]
-    )
-    print(plan.to_markdown())
-
     reviewer = Agent(
         name="reviewer",
         model=OpenAICompatibleModel(model="gpt-4o-mini"),
         instructions="Check proposed edits for edge cases.",
     )
-    planner_hook = PlanningInterceptor()
     coordinator = Agent(
         name="lead",
         model=OpenAICompatibleModel(model="gpt-4o-mini"),
         instructions="Maintain a plan and delegate code reviews.",
-        tools=[planner_hook.get_tool()],
+        tools=[update_plan],
         subagents=[reviewer],
     )
     result = await coordinator.run("Plan a security review for src/auth.py.")
@@ -69,6 +90,7 @@ import { Agent, IshClient, Plan } from "ish-harness";
 
 const client = new IshClient();
 const plan = new Plan(client);
+const coordinator = new Agent();
 
 try {
   const markdown = plan.update([
@@ -77,7 +99,7 @@ try {
   ]);
   console.log(markdown);
 
-  const coordinator = new Agent({
+  const result = await coordinator.run("Plan a security review for src/auth.ts.", {
     name: "lead",
     model: { provider: "openai_chat", name: "gpt-4o-mini" },
     instructions: "Maintain a plan and delegate code reviews.",
@@ -91,9 +113,9 @@ try {
       },
     ],
   });
-  const result = await coordinator.run("Plan a security review for src/auth.ts.");
   console.log(result.content);
 } finally {
+  coordinator.close();
   plan.close();
   client.close();
 }
@@ -133,49 +155,53 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 
-	ish "github.com/ish-harness/ish-harness/sdks/go"
+	"github.com/ish-harness/ish-harness/sdks/go/ish"
 )
 
 func main() {
-	client, err := ish.NewClient()
+	c, err := ish.Open("")
 	if err != nil {
 		panic(err)
 	}
-	defer client.Close()
+	defer c.Close()
 
-	plan, err := ish.NewPlan(client)
+	plan, _, err := c.PlanCreateHandle(ish.PlanCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
 	defer plan.Close()
 
-	markdown, _ := plan.Update([]ish.PlanStep{
-		{ID: "1", Title: "Review auth diff", Status: "in_progress"},
-		{ID: "2", Title: "Run test suite", Status: "pending"},
-	})
-	fmt.Println(markdown)
+	updated, _ := plan.Update(ish.PlanUpdateRequest{Steps: []ish.PlanUpdateRequestStepsItem{
+		{Id: new("1"), Title: new("Review auth diff"), Status: new("in_progress")},
+		{Id: new("2"), Title: new("Run test suite"), Status: new("pending")},
+	}})
+	fmt.Println(updated.Markdown)
 
-	planTools, _ := plan.AgentTools()
-	agent := ish.NewAgent(client, ish.AgentRunRequest{
-		Model:        &ish.AgentModel{Provider: "openai_chat", Name: "gpt-4o-mini"},
-		SystemPrompt: ish.StringPtr("Maintain a plan and delegate code reviews."),
-		Tools:        planTools,
-		Subagents: []ish.AgentSubagent{
-			{
-				Name:         "reviewer",
-				Description:  "Review proposed edits for edge cases.",
-				Instructions: "Inspect diffs carefully and list bugs.",
-				MaxTurns:     ish.IntPtr(4),
-			},
-		},
-	})
-	res, err := agent.Run(context.Background(), "Plan a security review for auth.go.")
+	// update_plan descriptor, already bound to this plan's handle.
+	planTools, _ := plan.AgentTools(ish.PlanAgentToolsRequest{})
+	var tools []ish.AgentRunRequestToolsItem
+	raw, _ := json.Marshal(planTools.Tools)
+	_ = json.Unmarshal(raw, &tools)
+
+	res, err := c.Run(context.Background(), ish.AgentRequest{Request: ish.AgentRunRequest{
+		Model:        &ish.AgentRunRequestModel{Provider: new(ish.AgentRunRequestModelProviderOpenaiChat), Name: new("gpt-4o-mini")},
+		SystemPrompt: new("Maintain a plan and delegate code reviews."),
+		UserPrompt:   new("Plan a security review for auth.go."),
+		Tools:        tools,
+		Subagents: []ish.AgentRunRequestSubagentsItem{{
+			Name:         "reviewer",
+			Description:  new("Review proposed edits for edge cases."),
+			Instructions: new("Inspect diffs carefully and list bugs."),
+			MaxTurns:     new(int64(4)),
+		}},
+	}})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(res["content"])
+	fmt.Println(res.Content)
 }
 ```
 
@@ -184,25 +210,27 @@ func main() {
 
 ```csharp
 using System;
-using System.Text.Json;
 using Ish.Harness;
 
 using var client = new IshClient();
-using var plan = new Plan(client);
+using var plan = client.PlanCreateHandle();
 
-var markdown = plan.Update(
-[
-    JsonDocument.Parse("""{"id":"1","title":"Review auth diff","status":"in_progress"}""").RootElement,
-    JsonDocument.Parse("""{"id":"2","title":"Run test suite","status":"pending"}""").RootElement
-]);
-Console.WriteLine(markdown);
+var updated = plan.Update(new PlanUpdateRequest
+{
+    Steps =
+    [
+        new() { Id = "1", Title = "Review auth diff", Status = "in_progress" },
+        new() { Id = "2", Title = "Run test suite", Status = "pending" }
+    ]
+});
+Console.WriteLine(updated.Markdown);
 
 var result = client.Run(new AgentRunRequest
 {
     Model = new AgentModel { Provider = "openai_chat", Name = "gpt-4o-mini" },
     SystemPrompt = "Maintain a plan and delegate code reviews.",
     UserPrompt = "Plan a security review for Auth.cs.",
-    Tools = plan.AgentTools(),
+    Tools = AgentTool.FromDescriptors(plan.AgentTools().Tools),
     Subagents =
     [
         new AgentSubagent
@@ -222,23 +250,24 @@ Console.WriteLine(result.GetProperty("content").GetString());
 
 ```java
 import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.ishharness.IshClient;
-import io.github.ishharness.Plan;
-import java.nio.file.Path;
+import io.github.ishharness.*;
 import java.util.List;
 
 public class SubagentsAndPlanExample {
-  public static void main(String[] args) throws Exception {
-    var mapper = new ObjectMapper();
-    try (var client = new IshClient(Path.of(System.getenv("ISH_NATIVE_LIBRARY")));
-        var plan = new Plan(client)) {
-      String markdown =
+  public static void main(String[] args) {
+    try (var client = IshClient.load();
+        var plan = client.ops().planCreateHandle()) {
+      var updated =
           plan.update(
-              List.of(
-                  mapper.readTree("{\"id\":\"1\",\"title\":\"Review auth diff\",\"status\":\"in_progress\"}"),
-                  mapper.readTree("{\"id\":\"2\",\"title\":\"Run test suite\",\"status\":\"pending\"}")));
-      System.out.println(markdown);
+              PlanUpdateRequest.builder()
+                  .steps(
+                      List.of(
+                          PlanUpdateRequestStepsItem.builder()
+                              .id("1").title("Review auth diff").status("in_progress").build(),
+                          PlanUpdateRequestStepsItem.builder()
+                              .id("2").title("Run test suite").status("pending").build()))
+                  .build());
+      System.out.println(updated.markdown());
 
       var reviewer =
           new IshClient.AgentSubagent("reviewer", "Inspect diffs carefully and list bugs.")
@@ -251,8 +280,8 @@ public class SubagentsAndPlanExample {
                   "Plan a security review for Auth.java.")
               .provider("openai_chat")
               .subagents(List.of(reviewer));
-      for (JsonNode tool : plan.agentTools()) {
-        request.operationTool(tool);
+      for (var tool : plan.agentTools().tools()) {
+        request.operationTool(IshJson.MAPPER.<JsonNode>valueToTree(tool));
       }
 
       JsonNode result = client.runAgent(request);

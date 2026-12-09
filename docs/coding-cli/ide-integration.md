@@ -9,7 +9,8 @@ import TabItem from '@theme/TabItem';
 
 # IDE Integration (ACP)
 
-Connect editors and IDE extensions to `ish` via the **Agent Client Protocol (ACP)** over newline-delimited JSON-RPC over stdio.
+Connect editors and IDE extensions to `ish` through the **Agent Client
+Protocol (ACP)**: newline-delimited JSON-RPC over stdio.
 
 ## Launch the ACP stdio server (CLI)
 
@@ -21,7 +22,11 @@ ish-code serve-acp --workspace . --model gpt-4o-mini
 
 ## Programmatic ACP stdio loop
 
-Embed the same Rust-backed ACP session protocol (`ACPServer` or `AcpSessionManager`) inside a custom stdio daemon or editor bridge in any of the six languages:
+Embed the same Rust-backed ACP session protocol in your own stdio daemon or
+editor bridge:
+
+- `ACPServer` in every SDK; Python also has `AcpSessionManager`.
+- Each line read from stdin is one JSON-RPC message; write each reply as one line.
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
@@ -56,11 +61,13 @@ import * as readline from "node:readline";
 import { ACPServer, Agent, IshClient } from "ish-harness";
 
 const client = new IshClient();
-const agent = new Agent({
-  name: "ide_agent",
-  model: { provider: "openai_chat", name: "gpt-4o-mini" },
-});
-const server = new ACPServer(client, async (prompt) => (await agent.run(prompt)).content);
+const agent = new Agent();
+const server = new ACPServer(client, async (prompt) =>
+  (await agent.run(prompt, {
+    name: "ide_agent",
+    model: { provider: "openai_chat", name: "gpt-4o-mini" },
+  })).content,
+);
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
@@ -72,6 +79,7 @@ for await (const line of rl) {
 }
 
 server.close();
+agent.close();
 client.close();
 ```
 
@@ -124,25 +132,23 @@ import (
 	"os"
 	"strings"
 
-	ish "github.com/ish-harness/ish-harness/sdks/go"
+	"github.com/ish-harness/ish-harness/sdks/go/ish"
 )
 
 func main() {
-	client, err := ish.NewClient()
+	c, err := ish.Open("")
 	if err != nil {
 		panic(err)
 	}
-	defer client.Close()
+	defer c.Close()
 
-	agent := ish.NewAgent(client, ish.AgentRunRequest{
-		Model: &ish.AgentModel{Provider: "openai_chat", Name: "gpt-4o-mini"},
-	})
-	server, err := ish.NewAcpServer(client, func(ctx context.Context, prompt string) (string, error) {
-		res, err := agent.Run(ctx, prompt)
+	model := &ish.AgentRunRequestModel{Provider: new(ish.AgentRunRequestModelProviderOpenaiChat), Name: new("gpt-4o-mini")}
+	server, err := ish.NewACPServer(c, func(ctx context.Context, prompt, sessionID string) (string, error) {
+		res, err := c.Run(ctx, ish.AgentRequest{Request: ish.AgentRunRequest{Model: model, UserPrompt: new(prompt)}})
 		if err != nil {
 			return "", err
 		}
-		return fmt.Sprint(res["content"]), nil
+		return res.Content, nil
 	})
 	if err != nil {
 		panic(err)
@@ -155,7 +161,7 @@ func main() {
 		if line == "" {
 			continue
 		}
-		resp, err := server.HandleMessage(context.Background(), line)
+		resp, err := server.HandleRPC(context.Background(), line)
 		if err == nil && resp != nil {
 			out, _ := json.Marshal(resp)
 			fmt.Println(string(out))
@@ -169,26 +175,24 @@ func main() {
 
 ```csharp
 using System;
-using System.Text.Json;
 using Ish.Harness;
 
 using var client = new IshClient();
-using var server = new ACPServer(client, prompt =>
+using var server = new ACPServer(client, (prompt, sessionId, cancellationToken) =>
 {
     var result = client.Run(new AgentRunRequest
     {
-        Model = new AgentModel { Provider = "openai_chat", Name: "gpt-4o-mini" },
+        Model = new AgentModel { Provider = "openai_chat", Name = "gpt-4o-mini" },
         UserPrompt = prompt
-    });
-    return System.Threading.Tasks.Task.FromResult(result.GetProperty("content").GetString() ?? "");
+    }, cancellationToken);
+    return result.GetProperty("content").GetString() ?? "";
 });
 
 string? line;
 while ((line = Console.ReadLine()) is not null)
 {
     if (string.IsNullOrWhiteSpace(line)) continue;
-    var response = await server.HandleMessageAsync(line);
-    if (response.ValueKind != JsonValueKind.Null && response.ValueKind != JsonValueKind.Undefined)
+    if (server.HandleRPC(line) is { } response)
     {
         Console.WriteLine(response.GetRawText());
     }
@@ -199,36 +203,32 @@ while ((line = Console.ReadLine()) is not null)
 <TabItem value="java" label="Java">
 
 ```java
-import com.fasterxml.jackson.databind.JsonNode;
-import io.github.ishharness.AgentProtocols;
+import io.github.ishharness.ACPServer;
 import io.github.ishharness.IshClient;
+import io.github.ishharness.IshJson;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
-import java.nio.file.Path;
-import java.util.concurrent.CompletableFuture;
 
 public class IdeAcpBridgeExample {
   public static void main(String[] args) throws Exception {
-    try (var client = new IshClient(Path.of(System.getenv("ISH_NATIVE_LIBRARY")));
+    try (var client = IshClient.load();
         var server =
-            new AgentProtocols.ACPServer(
-                client,
-                prompt ->
-                    CompletableFuture.supplyAsync(
-                        () ->
-                            client
-                                .runAgent(
-                                    new IshClient.AgentRequest("gpt-4o-mini", "Be concise.", prompt)
-                                        .provider("openai_chat"))
-                                .path("content")
-                                .asText()));
+            new ACPServer(
+                client.ops(),
+                (prompt, sessionId) ->
+                    client
+                        .runAgent(
+                            new IshClient.AgentRequest("gpt-4o-mini", "Be concise.", prompt)
+                                .provider("openai_chat"))
+                        .path("content")
+                        .asText());
         var reader = new BufferedReader(new InputStreamReader(System.in))) {
       String line;
       while ((line = reader.readLine()) != null) {
         if (line.isBlank()) continue;
-        JsonNode response = server.handleMessage(line).toCompletableFuture().join();
-        if (response != null && !response.isNull()) {
-          System.out.println(response.toString());
+        var response = server.handleRPC(line);
+        if (response != null) {
+          System.out.println(IshJson.MAPPER.writeValueAsString(response));
         }
       }
     }
