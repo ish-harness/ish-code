@@ -13,8 +13,8 @@ include a coding-agent preset or terminal command.
 
 ## Build and run
 
-From a local checkout of `ish-code`, set provider credentials and install the
-binary with Cargo:
+From a local `ish-code` checkout (with `ish-harness` cloned next to it), set
+provider credentials and install the binary with Cargo:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -37,9 +37,10 @@ to restore the workspace state from before the latest agent turn.
 
 ## General SDKs
 
-The six `ish-harness` SDKs expose the same general runtime primitives. Compose
-an `Agent` with a Rust-backed `Sandbox` and `AgentsMdMemory` when an application
-needs workspace access. Use [agents](../primitives/agents),
+The six `ish-harness` SDKs expose the same general runtime primitives. When an
+application needs workspace access, compose an agent with a Rust-backed
+`Sandbox` and `AGENTS.md` memory (`AgentsMdMemory` in Python and TypeScript,
+the `AgentsMd` handle in Go, C# and Java). Use [agents](../primitives/agents),
 [sandbox integrations](../integrations/sandboxes), and
 [repository instructions](../memory/repository-memory) for language-specific
 examples. No SDK-specific coding factory is required.
