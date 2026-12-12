@@ -10,10 +10,11 @@ For CLI installation and usage documentation, see the [ISH Code guide](https://i
 
 ## Install
 
-The installer builds the CLI from the public `ish-code` and `ish-harness` source
-repositories on macOS or Linux. It requires Git and Rust 1.97 or newer, and
-installs to `~/.local/bin` without using `sudo`. The script does not modify
-shell startup files.
+The installer builds the CLI from the public `ish-code` and `ish-harness`
+source repositories:
+
+- Runs on macOS or Linux and needs Git and Rust 1.97 or newer.
+- Installs to `~/.local/bin` without `sudo` and leaves shell startup files alone.
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/ish-harness/ish-code/main/install.sh | sh
@@ -21,14 +22,22 @@ export PATH="$HOME/.local/bin:$PATH"
 ish-code --help
 ```
 
-Set `ISH_CODE_INSTALL_DIR` to choose a different install directory. For
-reproducible source builds, `ISH_CODE_REF` and `ISH_HARNESS_REF` select the
-Git branch or tag to build.
+| Variable | Effect |
+| --- | --- |
+| `ISH_CODE_INSTALL_DIR` | Install directory (default `~/.local/bin`) |
+| `ISH_CODE_REF` | `ish-code` branch or tag to build (default `main`) |
+| `ISH_HARNESS_REF` | `ish-harness` branch or tag to build (default `main`) |
 
 ## Build from source
 
+`ish-code` uses path dependencies into `ish-harness`, so clone both
+repositories side by side:
+
 ```sh
-cargo build --release
+git clone https://github.com/ish-harness/ish-harness.git
+git clone https://github.com/ish-harness/ish-code.git
+cd ish-code
+cargo build --release --locked
 export OPENAI_API_KEY=...
 ./target/release/ish-code code --workspace . --mode ask
 ./target/release/ish-code run "Summarize this workspace" --workspace . --model gpt-4o-mini --mode readonly
@@ -36,29 +45,34 @@ export OPENAI_API_KEY=...
 cat ./task.md | ./target/release/ish-code run --task-file - --workspace . --model gpt-4o-mini --output-format json
 ```
 
-`run` is the headless task interface: `ish-code` builds the Rust coding agent,
-mounts its workspace tools, and runs the model/tool loop. Pass one inline prompt
-or `--task-file`; use `--task-file -` to read the task from standard input. JSON
-mode writes the serialized Rust `AgentResult` to stdout, while diagnostics go
-to stderr and failures exit nonzero. A benchmark adapter can launch one process
-per task, provide the same task/workspace/model configuration to each arm, and
-grade the resulting workspace independently. Measure process wall time around
-the entire command; `AgentResult` duration and model-call usage are separate
-measurements, and their difference is not pure harness CPU time.
+## Commands
 
-The CLI supports `code`, `run`, `eval`, `serve-acp`, and `serve-mcp`. Shared
-options include `--workspace`, `--model`, `--mode auto|ask|readonly`,
-`--output-format text|json`, `--subagents` / `--no-subagents`, `--planner` /
-`--no-planner`, `--max-turns`, and `--db`. Interactive commands include
-`/help`, `/status`, `/clear`, `/compact`, `/undo`, `/model`, `/context`,
-`/skills`, `/plan`, `/history`, and `/exit`. `/undo` uses Git stash checkpoints
-to preserve pre-session work while restoring the state from before the latest
-agent turn.
+| Command | Use |
+| --- | --- |
+| `code` | Interactive workspace session |
+| `run` | Headless task run for shells, CI and benchmarks |
+| `eval` | Run a JSONL task set |
+| `serve-acp` | ACP JSON-RPC over stdio |
+| `serve-mcp` | MCP stdio server |
 
-### Complete headless `run` example
+Interactive commands: `/help`, `/status`, `/clear`, `/compact`, `/undo`,
+`/model`, `/context`, `/skills`, `/plan`, `/history` and `/exit`. `/undo` uses
+Git stash checkpoints: it keeps pre-session work and restores the state from
+before the latest agent turn.
 
-After installing with `install.sh` above, this invocation shows every option
-accepted by `run`. Replace the model and paths for your environment:
+## Headless `run`
+
+`run` builds the Rust coding agent, mounts its workspace tools and runs the
+model/tool loop.
+
+- Pass one inline prompt or `--task-file`; `--task-file -` reads standard input.
+- JSON mode writes the serialized Rust `AgentResult` to stdout.
+- Diagnostics go to stderr, and failures exit nonzero.
+
+### Every `run` option
+
+After installing with `install.sh`, this invocation uses every option `run`
+accepts. Replace the model and paths for your environment:
 
 ```sh
 export OPENAI_API_KEY="..."
@@ -74,29 +88,36 @@ ish-code run \
   --db ./ish-run.sqlite
 ```
 
-Use either an inline task (`ish-code run "..."`) or `--task-file`, not both.
-Set `--task-file -` to read the task from standard input. The `--workspace`
-defaults to the current directory, `--model` defaults through `ISH_MODEL`,
-`OPENAI_MODEL`, `AZURE_AI_MODEL`, then `gpt-4o-mini`, and `--mode` defaults to
-`auto`. Subagents and the planner are enabled by default; pass `--no-subagents`
-or `--no-planner` to disable either. `--max-turns` defaults to 25, and `--db`
-is optional; when supplied, it selects the SQLite persistence file for the run.
-`--output-format` defaults to `text`; choose `json` for machine-readable
-`AgentResult` output.
+| Option | Default |
+| --- | --- |
+| `--workspace`, `-w` | current directory |
+| `--model` | `ISH_MODEL`, `OPENAI_MODEL`, `AZURE_AI_MODEL`, then `gpt-4o-mini` |
+| `--mode` | `auto` |
+| `--output-format` | `text` (`json` for machine-readable `AgentResult`) |
+| `--subagents` / `--no-subagents` | on |
+| `--planner` / `--no-planner` | on |
+| `--max-turns` | `25` |
+| `--db` | none; selects the SQLite persistence file |
 
-`auto` allows workspace mutations and host-shell execution without prompting.
-Use a disposable workspace for untrusted tasks. Headless `ask` mode cannot
-prompt a person and declines gated mutations; `readonly` omits mutation and
-process tools. Set `OPENAI_BASE_URL` for an OpenAI-compatible endpoint and use
-`AZURE_AI_API_KEY` as the key variable when needed. For Azure-compatible
-services, set `OPENAI_BASE_URL` to that service's compatible endpoint too.
+### Permission modes
 
-In `ask` mode, interactive terminals receive a proposed operation preview and
-must explicitly confirm writes, deletes, and process execution. A headless `ask`
-run declines mutations because no interactive reviewer is available. `readonly`
-does not mount mutation or process tools. `auto` mounts them without a prompt.
+| Mode | Behaviour |
+| --- | --- |
+| `auto` | Mounts mutation and host-shell tools without a prompt. Use a disposable workspace for untrusted tasks. |
+| `ask` | Interactive terminals show a preview and must confirm writes, deletes and process runs. Headless runs decline them. |
+| `readonly` | Does not mount mutation or process tools. |
 
-Set `ISH_MODEL` (or `OPENAI_MODEL` / `AZURE_AI_MODEL`), `OPENAI_BASE_URL`, and
-`OPENAI_API_KEY` to configure the provider. The project depends on the sibling
-`ish-harness` source workspace and is currently built from this monorepo
-checkout.
+### Provider settings
+
+- `ISH_MODEL` (or `OPENAI_MODEL` / `AZURE_AI_MODEL`) selects the model.
+- `OPENAI_BASE_URL` selects an OpenAI-compatible endpoint, including
+  Azure-compatible services.
+- `OPENAI_API_KEY` or `AZURE_AI_API_KEY` holds the key.
+
+### Benchmarking
+
+- Launch one process per task, with the same task, workspace and model
+  settings for each arm, and grade the resulting workspace independently.
+- Measure process wall time around the whole command.
+- `AgentResult` duration and model-call usage are separate measurements; their
+  difference is not pure harness CPU time.

@@ -8,13 +8,14 @@ slug: /coding-cli/overview
 
 `ish-code` is a [standalone Rust application](https://github.com/ish-harness/ish-code) for coding tasks and IDE
 protocol integrations. It is maintained separately from `ish-harness`, which
-provides the reusable agent runtime, SDKs, C ABI, and `ish-server` Control
-Plane.
+provides the reusable agent runtime, SDKs, C ABI and the optional `ish-server`
+Control Plane.
 
 ## Build and configure
 
-Build `ish-code` from its repository with Rust and Cargo installed. Set a model
-provider API key before running it:
+Build `ish-code` with Rust and Cargo. Its Cargo path dependencies expect an
+`ish-harness` checkout next to the `ish-code` checkout. Set a model provider
+API key before running it:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -47,11 +48,17 @@ without the approval requirement. See [sandboxing and safety](./sandboxing-and-s
 
 ## Relationship to the SDKs
 
-The Python, TypeScript, Go, C#, Java, and Rust APIs in `ish-harness` remain
-general-purpose. Compose `Agent`, `Sandbox` / `LocalSandbox`,
-`AgentsMdMemory`, `SkillCatalog`, `ContextStore`, and `Plan` directly for an
-application-specific workflow. The SDKs do not include `CodingClient`, a
-coding-agent factory, or coding-specific ABI operations.
+The Python, TypeScript, Go, C#, Java and Rust APIs in `ish-harness` stay
+general-purpose:
+
+- Compose an agent with a sandbox, `AGENTS.md` memory, a skill catalog, a
+  context store and a plan for an application-specific workflow.
+- Python and TypeScript name these `Sandbox`, `AgentsMdMemory`, `SkillCatalog`,
+  `ContextStore` and `Plan`. Go, C# and Java expose the same features as
+  generated facades and handles (for example `AgentsMdCreateHandle`,
+  `PlanCreateHandle`).
+- The SDKs have no `CodingClient`, coding-agent factory or coding-specific ABI
+  operations.
 
 ```mermaid
 flowchart LR
