@@ -61,8 +61,8 @@ history = [
     ChatMessage(role="user", content="Fix failing test"),
 ]
 
-compacted = ContextCompactor.compact(
-    history,
+compacted = ContextCompactor().compact(
+    messages=history,
     max_messages=4,
     keep_first=1,
     keep_last=2,
@@ -87,10 +87,11 @@ try {
     { role: "user", content: "Fix failing test" },
   ];
 
-  const compacted = ContextCompactor.compact(client, history, {
-    max_messages: 4,
-    keep_first: 1,
-    keep_last: 2,
+  const compacted = new ContextCompactor(client).compact({
+    messages: history,
+    maxMessages: 4,
+    keepFirst: 1,
+    keepLast: 2,
   });
   console.log(`Compacted from ${history.length} to ${compacted.length} messages`);
 } finally {
@@ -132,7 +133,7 @@ import (
 )
 
 func main() {
-	c, err := ish.Open("")
+	c, err := ish.NewClient("")
 	if err != nil {
 		panic(err)
 	}
@@ -147,7 +148,7 @@ func main() {
 		{Role: "user", Content: new("Fix failing test")},
 	}
 
-	res, err := c.ContextCompactMessages(ish.ContextCompactMessagesRequest{
+	res, err := ish.NewContextCompactor(c).Compact(ish.ContextCompactMessagesRequest{
 		Messages:    history,
 		MaxMessages: new(int64(4)),
 		KeepFirst:   new(int64(1)),
@@ -183,7 +184,7 @@ ContextCompactMessagesRequestMessagesItem[] history =
     new() { Role = "user", Content = "Fix failing test" }
 ];
 
-var compacted = client.ContextCompactMessages(new ContextCompactMessagesRequest
+var compacted = new ContextCompactor(client).Compact(new ContextCompactMessagesRequest
 {
     Messages = history,
     MaxMessages = 4,
@@ -200,6 +201,7 @@ Console.WriteLine($"Compacted from {history.Length} to {compacted.GetArrayLength
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.ishharness.ContextCompactMessagesRequest;
 import io.github.ishharness.ContextCompactMessagesRequestMessagesItem;
+import io.github.ishharness.ContextCompactor;
 import io.github.ishharness.IshClient;
 import java.util.List;
 
@@ -218,11 +220,10 @@ public class CompactionExample {
             message("assistant", "Module B reviewed."),
             message("user", "Fix failing test"));
 
-    try (var client = IshClient.load()) {
+    try (var client = new IshClient()) {
       JsonNode compacted =
-          client
-              .ops()
-              .contextCompactMessages(
+          new ContextCompactor(client)
+              .compact(
                   ContextCompactMessagesRequest.builder()
                       .messages(history)
                       .maxMessages(4L)
