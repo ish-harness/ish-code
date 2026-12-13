@@ -48,11 +48,10 @@ are stored in SQLite WAL storage:
 
 ```python
 import json
-from ish import RunnerCheckpointStore, SQLiteLogger
+from ish import RunnerCheckpointStore
 
-# Agents write these checkpoints when run with persistence=logger and checkpoint_run_id=...
-logger = SQLiteLogger(db_path="./data/checkpoints.db")
-checkpoints = RunnerCheckpointStore(logger)
+# Agents write these checkpoints when run with persistence_handle and checkpoint_run_id.
+checkpoints = RunnerCheckpointStore(path="./data/checkpoints.db")
 
 current = checkpoints.get("cli-run-1")
 print("Current checkpoint:", current)
@@ -66,6 +65,7 @@ if current and current["status"] in ("model_in_flight", "tool_in_flight", "uncer
     )
     print("Reconciled:", checkpoints.get("cli-run-1")["status"])
 checkpoints.flush()
+checkpoints.close()
 ```
 
 </TabItem>
@@ -76,21 +76,21 @@ import { IshClient, RunnerCheckpointStore, type JsonObject } from "ish-harness";
 
 // Agents write these checkpoints when run with checkpoint_run_id and persistence.
 const client = new IshClient();
-const checkpoints = new RunnerCheckpointStore(client, "./data/checkpoints.db");
+const checkpoints = new RunnerCheckpointStore(client, { path: "./data/checkpoints.db" });
 
 try {
-  const current = checkpoints.get("cli-run-1");
+  const current = checkpoints.get({ runId: "cli-run-1" });
   console.log("Current checkpoint:", current);
   const interrupted = ["model_in_flight", "tool_in_flight", "uncertain"];
   if (current && interrupted.includes(current.status as string)) {
     // After verifying the interrupted boundary, make the run resumable again.
-    checkpoints.reconcile(
-      "cli-run-1",
-      current.revision as number,
-      (current.sequence as number) + 1,
-      JSON.parse(current.state_json as string) as JsonObject,
-    );
-    console.log("Reconciled:", checkpoints.get("cli-run-1")?.status);
+    checkpoints.reconcile({
+      runId: "cli-run-1",
+      expectedRevision: current.revision as number,
+      sequence: (current.sequence as number) + 1,
+      state: JSON.parse(current.state_json as string) as JsonObject,
+    });
+    console.log("Reconciled:", checkpoints.get({ runId: "cli-run-1" })?.status);
   }
   checkpoints.flush();
 } finally {
@@ -106,6 +106,7 @@ try {
 use ish_harness::persistence::{RunnerCheckpointStatus, SqliteWalLogger};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    std::fs::create_dir_all("./data")?;
     let logger = SqliteWalLogger::new("./data/checkpoints.db")?;
     let state = r#"{"checkpoint_version":1,"phase":"edit","files":["src/main.rs"]}"#;
 
@@ -153,7 +154,7 @@ import (
 )
 
 func main() {
-	c, err := ish.Open("")
+	c, err := ish.NewClient("")
 	if err != nil {
 		panic(err)
 	}
@@ -166,13 +167,13 @@ func main() {
 	defer store.Close()
 
 	// Naming a checkpoint run id makes Rust save revision-checked state at every safe boundary.
-	run := ish.AgentRunRequest{
-		Model:             &ish.AgentRunRequestModel{Provider: new(ish.AgentRunRequestModelProviderOpenaiChat), Name: new("gpt-4o-mini")},
+	run := ish.AgentRequest{
+		Model:             ish.ModelConfigFromName("gpt-4o-mini"),
 		UserPrompt:        new("Apply the refactor in main.go."),
 		PersistenceHandle: &store.Handle,
 		CheckpointRunId:   new("cli-run-1"),
 	}
-	if _, err := c.Run(context.Background(), ish.AgentRequest{Request: run}); err != nil {
+	if _, err := c.Run(context.Background(), run); err != nil {
 		fmt.Println("run interrupted:", err)
 	}
 
@@ -194,7 +195,7 @@ func main() {
 		})
 		if err == nil {
 			run.ResumeCheckpoint = new(true)
-			_, err = c.Run(context.Background(), ish.AgentRequest{Request: run})
+			_, err = c.Run(context.Background(), run)
 		}
 		fmt.Println("resumed:", err == nil)
 	}
@@ -215,9 +216,9 @@ using var client = new IshClient();
 using var store = new PersistenceStore(client, new PersistenceCreateRequest { Path = "./data/checkpoints.db" });
 
 // Rust checkpoints every step of the run in the store under CheckpointRunId.
-var request = new AgentRunRequest
+var request = new AgentRequest
 {
-    Model = new AgentModel { Provider = "openai_chat", Name = "gpt-4o-mini" },
+    Model = "gpt-4o-mini",
     UserPrompt = "Apply the planned edit to Program.cs.",
     PersistenceHandle = store.Handle,
     CheckpointRunId = "cli-run-1",
@@ -262,23 +263,24 @@ import java.util.function.Supplier;
 
 public class CheckpointRecoveryExample {
   public static void main(String[] args) throws Exception {
-    try (var client = IshClient.load();
-        var store = new PersistenceStore(client.ops(),
+    try (var client = new IshClient();
+        var store = new PersistenceStore(client,
             PersistenceCreateRequest.builder().path("./data/checkpoints.db").build())) {
       // Rust checkpoints every step of the run in the store under checkpointRunId.
       Supplier<IshClient.AgentRequest> request = () ->
-          new IshClient.AgentRequest("gpt-4o-mini", "Be concise.", "Apply the planned edit to App.java.")
-              .provider("openai_chat")
+          new IshClient.AgentRequest("Apply the planned edit to App.java.")
+              .model("gpt-4o-mini")
+              .instructions("Be concise.")
               .persistenceHandle(store.handle())
               .checkpointRunId("cli-run-1")
               .executionFingerprint("gpt-4o-mini-v1");
       try {
-        client.runAgent(request.get());
+        client.run(request.get());
       } catch (IshException e) {
         System.out.println("Run interrupted: " + e.getMessage());
       }
 
-      var checkpoint = client.ops().runnerCheckpointGet(
+      var checkpoint = client.runnerCheckpointGet(
           RunnerCheckpointGetRequest.builder().handle(store.handle()).runId("cli-run-1").build()).checkpoint();
       System.out.println("Saved checkpoint: " + checkpoint.get("status"));
 
@@ -288,7 +290,7 @@ public class CheckpointRecoveryExample {
         Map<String, Object> state = IshJson.MAPPER.readValue(
             (String) checkpoint.get("state_json"), new TypeReference<Map<String, Object>>() {});
         state.put("sequence", sequence);
-        client.ops().runnerCheckpointReconcile(RunnerCheckpointReconcileRequest.builder()
+        client.runnerCheckpointReconcile(RunnerCheckpointReconcileRequest.builder()
             .handle(store.handle())
             .runId("cli-run-1")
             .expectedRevision(((Number) checkpoint.get("revision")).longValue())
@@ -297,7 +299,7 @@ public class CheckpointRecoveryExample {
             .build());
       }
 
-      var resumed = client.runAgent(request.get().resumeCheckpoint(true));
+      var resumed = client.run(request.get().resumeCheckpoint(true));
       System.out.println(resumed.path("content").asText());
       store.flush();
     }

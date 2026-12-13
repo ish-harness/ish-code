@@ -35,20 +35,23 @@ editor bridge:
 import asyncio
 import json
 import sys
-from ish import Agent, OpenAICompatibleModel
-from ish.integrations.protocols import ACPServer
+from ish import ACPServer, Agent, AgentRequest
 
 async def main() -> None:
-    agent = Agent(name="ide_agent", model=OpenAICompatibleModel(model="gpt-4o-mini"))
-    server = ACPServer(agent_runner=agent)
+    agent = Agent(request=AgentRequest(agent_name="ide_agent", model="gpt-4o-mini"))
+    server = ACPServer()
+    server.set_runner(lambda prompt, _session_id: agent.run_async(prompt))
 
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
-            continue
-        response = await server.handle_message(line)
-        if response is not None:
-            print(json.dumps(response), flush=True)
+    try:
+        for line in sys.stdin:
+            line = line.strip()
+            if not line:
+                continue
+            response = await server.handle_rpc_async(line)
+            if response is not None:
+                print(json.dumps(response), flush=True)
+    finally:
+        server.close()
 
 asyncio.run(main())
 ```
@@ -61,25 +64,20 @@ import * as readline from "node:readline";
 import { ACPServer, Agent, IshClient } from "ish-harness";
 
 const client = new IshClient();
-const agent = new Agent();
-const server = new ACPServer(client, async (prompt) =>
-  (await agent.run(prompt, {
-    name: "ide_agent",
-    model: { provider: "openai_chat", name: "gpt-4o-mini" },
-  })).content,
-);
+const agent = new Agent(client, { agent_name: "ide_agent", model: "gpt-4o-mini" });
+const server = new ACPServer(client);
+server.setRunner(async (prompt) => (await agent.runAsync(prompt)).content);
 
 const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
 for await (const line of rl) {
   if (!line.trim()) continue;
-  const response = await server.handleMessage(line);
+  const response = await server.handleRpcAsync(line);
   if (response !== null && response !== undefined) {
     process.stdout.write(JSON.stringify(response) + "\n");
   }
 }
 
 server.close();
-agent.close();
 client.close();
 ```
 
@@ -136,23 +134,24 @@ import (
 )
 
 func main() {
-	c, err := ish.Open("")
+	c, err := ish.NewClient("")
 	if err != nil {
 		panic(err)
 	}
 	defer c.Close()
 
-	model := &ish.AgentRunRequestModel{Provider: new(ish.AgentRunRequestModelProviderOpenaiChat), Name: new("gpt-4o-mini")}
-	server, err := ish.NewACPServer(c, func(ctx context.Context, prompt, sessionID string) (string, error) {
-		res, err := c.Run(ctx, ish.AgentRequest{Request: ish.AgentRunRequest{Model: model, UserPrompt: new(prompt)}})
+	model := ish.ModelConfigFromName("gpt-4o-mini")
+	server, err := ish.NewACPServer(c)
+	if err != nil {
+		panic(err)
+	}
+	server.SetRunner(func(ctx context.Context, prompt, sessionID string) (string, error) {
+		res, err := c.Run(ctx, ish.AgentRequest{Model: model, AgentName: new("ide_agent"), UserPrompt: new(prompt)})
 		if err != nil {
 			return "", err
 		}
 		return res.Content, nil
 	})
-	if err != nil {
-		panic(err)
-	}
 	defer server.Close()
 
 	scanner := bufio.NewScanner(os.Stdin)
@@ -178,15 +177,14 @@ using System;
 using Ish.Harness;
 
 using var client = new IshClient();
-using var server = new ACPServer(client, (prompt, sessionId, cancellationToken) =>
+var agent = new Agent(client, new AgentRequest
 {
-    var result = client.Run(new AgentRunRequest
-    {
-        Model = new AgentModel { Provider = "openai_chat", Name = "gpt-4o-mini" },
-        UserPrompt = prompt
-    }, cancellationToken);
-    return result.GetProperty("content").GetString() ?? "";
+    AgentName = "ide_agent",
+    Model = "gpt-4o-mini"
 });
+using var server = new ACPServer(client);
+server.SetRunner((prompt, sessionId, cancellationToken) =>
+    agent.Run(prompt, cancellationToken).GetProperty("content").GetString() ?? "");
 
 string? line;
 while ((line = Console.ReadLine()) is not null)
@@ -211,18 +209,12 @@ import java.io.InputStreamReader;
 
 public class IdeAcpBridgeExample {
   public static void main(String[] args) throws Exception {
-    try (var client = IshClient.load();
-        var server =
-            new ACPServer(
-                client.ops(),
-                (prompt, sessionId) ->
-                    client
-                        .runAgent(
-                            new IshClient.AgentRequest("gpt-4o-mini", "Be concise.", prompt)
-                                .provider("openai_chat"))
-                        .path("content")
-                        .asText());
+    try (var client = new IshClient();
+        var server = new ACPServer(client);
         var reader = new BufferedReader(new InputStreamReader(System.in))) {
+      var agent = new Agent(client, new IshClient.AgentRequest("placeholder")
+          .agentName("ide_agent").model("gpt-4o-mini"));
+      server.setRunner((prompt, sessionId) -> agent.run(prompt).path("content").asText());
       String line;
       while ((line = reader.readLine()) != null) {
         if (line.isBlank()) continue;
