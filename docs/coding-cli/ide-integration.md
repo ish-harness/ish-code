@@ -201,14 +201,16 @@ while ((line = Console.ReadLine()) is not null)
 <TabItem value="java" label="Java">
 
 ```java
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.ishharness.ACPServer;
+import io.github.ishharness.Agent;
 import io.github.ishharness.IshClient;
-import io.github.ishharness.IshJson;
 import java.io.BufferedReader;
 import java.io.InputStreamReader;
 
 public class IdeAcpBridgeExample {
   public static void main(String[] args) throws Exception {
+    var mapper = new ObjectMapper();
     try (var client = new IshClient();
         var server = new ACPServer(client);
         var reader = new BufferedReader(new InputStreamReader(System.in))) {
@@ -220,7 +222,7 @@ public class IdeAcpBridgeExample {
         if (line.isBlank()) continue;
         var response = server.handleRPC(line);
         if (response != null) {
-          System.out.println(IshJson.MAPPER.writeValueAsString(response));
+          System.out.println(mapper.writeValueAsString(response));
         }
       }
     }

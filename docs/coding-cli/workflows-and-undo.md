@@ -257,6 +257,7 @@ store.Flush();
 
 ```java
 import com.fasterxml.jackson.core.type.TypeReference;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.ishharness.*;
 import java.util.Map;
 import java.util.function.Supplier;
@@ -287,7 +288,7 @@ public class CheckpointRecoveryExample {
       if ("model_in_flight".equals(checkpoint.get("status"))) {
         // The crash left a model call unconfirmed: mark the checkpoint ready to retry it.
         long sequence = ((Number) checkpoint.get("sequence")).longValue() + 1;
-        Map<String, Object> state = IshJson.MAPPER.readValue(
+        Map<String, Object> state = new ObjectMapper().readValue(
             (String) checkpoint.get("state_json"), new TypeReference<Map<String, Object>>() {});
         state.put("sequence", sequence);
         client.runnerCheckpointReconcile(RunnerCheckpointReconcileRequest.builder()

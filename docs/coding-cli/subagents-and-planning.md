@@ -217,7 +217,7 @@ var agent = new Agent(client, new AgentRequest
 {
     Model = "gpt-4o-mini",
     Instructions = "Maintain a plan and delegate code reviews.",
-    Tools = plan.AgentTools(),
+    Tools = Tool.FromDescriptors(plan.AgentTools()),
     Subagents =
     [
         new SubagentDefinition
@@ -238,6 +238,7 @@ Console.WriteLine(result.GetProperty("content").GetString());
 
 ```java
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.ishharness.*;
 import java.util.List;
 
@@ -255,7 +256,7 @@ public class SubagentsAndPlanExample {
                           PlanUpdateRequestStepsItem.builder()
                               .id("2").title("Run test suite").status("pending").build()))
                   .build());
-      System.out.println(updated.markdown());
+      System.out.println(updated);
 
       var reviewer =
           new IshClient.SubagentDefinition("reviewer")
@@ -267,7 +268,7 @@ public class SubagentsAndPlanExample {
               .model("gpt-4o-mini")
               .instructions("Maintain a plan and delegate code reviews.")
               .addSubagent(reviewer)
-              .addTools(IshClient.Tool.fromDescriptors(IshJson.MAPPER.valueToTree(plan.agentTools())));
+              .addTools(IshClient.Tool.fromDescriptors(new ObjectMapper().valueToTree(plan.agentTools())));
 
       JsonNode result = client.runAsync(request).join();
       System.out.println(result.path("content").asText());

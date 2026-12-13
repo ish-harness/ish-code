@@ -216,7 +216,7 @@ using var permissions = new PermissionsManager(client, new PermissionsCreateRequ
     DefaultMode = "allow",
     Rules = [new PermissionRule { Paths = [".env*", "secrets/**"], Operations = ["read", "write"], Mode = "deny" }]
 });
-using var masker = client.SecurityMaskerCreateHandle(new SecurityMaskerCreateRequest { KnownSecrets = ["ghp_example_token"] });
+var masker = client.SecurityMaskerCreate(new SecurityMaskerCreateRequest { KnownSecrets = ["ghp_example_token"] });
 
 var readEnv = permissions.Check(new PermissionsCheckRequest { Operation = "read", Path = ".env" });
 var domain = client.SecurityCheckDomain(new SecurityCheckDomainRequest
@@ -225,11 +225,13 @@ var domain = client.SecurityCheckDomain(new SecurityCheckDomainRequest
     AllowedDomains = ["api.github.com"],
     DefaultAllow = false
 });
-var masked = masker.Mask(new SecurityMaskerMaskRequest { Text = "Authorization: Bearer ghp_example_token" });
+var masked = client.SecurityMaskerMask(new SecurityMaskerMaskRequest { Handle = masker.Handle, Text = "Authorization: Bearer ghp_example_token" });
 
 Console.WriteLine("Read .env allowed: " + readEnv);
 Console.WriteLine("Domain allowed: " + domain.Allowed);
 Console.WriteLine("Masked: " + masked.Text);
+
+client.HandleClose(new HandleCloseRequest { Handle = masker.Handle });
 ```
 
 </TabItem>
@@ -240,11 +242,19 @@ import io.github.ishharness.*;
 import java.util.List;
 
 public class SafetyControlsExample {
+  // The masker's Rust handle, released on close.
+  record MaskerHandle(IshClient client, String handle) implements AutoCloseable {
+    @Override
+    public void close() {
+      client.handleClose(HandleCloseRequest.builder().handle(handle).build());
+    }
+  }
+
   public static void main(String[] args) {
     try (var client = new IshClient();
         var permissions =
             new PermissionsManager(
-                client.ops(),
+                client,
                 PermissionsCreateRequest.builder()
                     .defaultMode("allow")
                     .rules(
@@ -256,21 +266,24 @@ public class SafetyControlsExample {
                                 .build()))
                     .build());
         var masker =
-            client.ops().securityMaskerCreateHandle(
-                SecurityMaskerCreateRequest.builder().knownSecrets(List.of("ghp_example_token")).build())) {
-      var ops = client.ops();
+            new MaskerHandle(
+                client,
+                client
+                    .securityMaskerCreate(
+                        SecurityMaskerCreateRequest.builder().knownSecrets(List.of("ghp_example_token")).build())
+                    .handle())) {
       System.out.println("Read .env allowed: "
           + permissions.check(PermissionsCheckRequest.builder().operation("read").path(".env").build()));
       System.out.println("Domain allowed: "
-          + ops.securityCheckDomain(SecurityCheckDomainRequest.builder()
+          + client.securityCheckDomain(SecurityCheckDomainRequest.builder()
                   .url("https://api.github.com/repos/org/app")
                   .allowedDomains(List.of("api.github.com"))
                   .defaultAllow(false)
                   .build())
               .allowed());
       System.out.println("Masked: "
-          + masker.mask(SecurityMaskerMaskRequest.builder()
-                  .text("Authorization: Bearer ghp_example_token").build())
+          + client.securityMaskerMask(SecurityMaskerMaskRequest.builder()
+                  .handle(masker.handle).text("Authorization: Bearer ghp_example_token").build())
               .text());
     }
   }

@@ -253,20 +253,20 @@ Console.WriteLine(result.GetRawText());
 
 ```java
 import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.github.ishharness.Functions;
 import io.github.ishharness.IshClient;
-import io.github.ishharness.IshJson;
-import io.github.ishharness.Sandbox;
-import io.github.ishharness.SandboxCreateRequest;
 import java.time.Duration;
 import java.time.Instant;
 
 public class HeadlessCiExample {
   public static void main(String[] args) {
+    var mapper = new ObjectMapper();
     try (var client = new IshClient();
         var toolSet = Functions.filesystemTools(".")) {
       // A cost cap needs per-token prices plus where they came from and when they expire.
       var rateCard =
-          IshJson.MAPPER.createObjectNode()
+          mapper.createObjectNode()
               .put("source", "openai-pricing")
               .put("revision", "2026-12")
               .put("expires_at_unix", Instant.now().plus(Duration.ofDays(30)).getEpochSecond());
@@ -280,7 +280,7 @@ public class HeadlessCiExample {
               .costRateProvenance(rateCard)
               .maxTurns(6)
               .maxCostUsd(0.50);
-      request.addTools(IshClient.Tool.fromDescriptors(IshJson.MAPPER.valueToTree(toolSet.tools())));
+      request.addTools(IshClient.Tool.fromDescriptors(mapper.valueToTree(toolSet.tools())));
 
       JsonNode result = client.runAsync(request).join();
       System.out.println(result.toString());

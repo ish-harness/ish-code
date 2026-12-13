@@ -201,6 +201,7 @@ Console.WriteLine($"Compacted from {history.Length} to {compacted.GetArrayLength
 import com.fasterxml.jackson.databind.JsonNode;
 import io.github.ishharness.ContextCompactMessagesRequest;
 import io.github.ishharness.ContextCompactMessagesRequestMessagesItem;
+import io.github.ishharness.ContextCompactor;
 import io.github.ishharness.IshClient;
 import java.util.List;
 
