@@ -142,7 +142,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let api_key = std::env::var("OPENAI_API_KEY")?;
     let model = Arc::new(OpenAIModel::new(
         "gpt-4o-mini".to_string(),
-        "https://api.openai.com/v1".to_string(),
+        std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
         api_key,
         0.0,
     ));
