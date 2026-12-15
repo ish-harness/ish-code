@@ -41,81 +41,93 @@ first (system) messages and the most recent turns. Every SDK exposes it:
 
 | SDK | Entry point |
 | --- | --- |
-| Python, TypeScript | `ContextCompactor` |
-| Rust | `ish_harness::context::compact_messages` |
-| Go, C# | `Client.ContextCompactMessages` |
-| Java | `ops().contextCompactMessages` |
+| Python | `IshClient.context_compact_messages` / `context_compact_messages_async` |
+| TypeScript | `IshClient.contextCompactMessages` / `contextCompactMessagesAsync` |
+| Rust | `IshClient::context_compact_messages` / `context_compact_messages_async` |
+| Go, C# | `IshClient.ContextCompactMessages` / `ContextCompactMessagesAsync` |
+| Java | `IshClient.contextCompactMessages` / `contextCompactMessagesAsync` |
+
+Each takes one `ContextCompactMessagesRequest` (the messages, `max_messages`, `keep_first` and `keep_last`)
+and returns the compacted message list.
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
 
 ```python
-from ish import ChatMessage, ContextCompactor
+from ish import ClientOptions, ContextCompactMessagesRequest, ContextCompactMessagesRequestMessagesItem as Message, IshClient
 
+client = IshClient.open(ClientOptions())
 history = [
-    ChatMessage(role="system", content="You are a coding assistant."),
-    ChatMessage(role="user", content="Inspect module A"),
-    ChatMessage(role="assistant", content="Module A reviewed."),
-    ChatMessage(role="user", content="Inspect module B"),
-    ChatMessage(role="assistant", content="Module B reviewed."),
-    ChatMessage(role="user", content="Fix failing test"),
+    Message(role="system", content="You are a coding assistant."),
+    Message(role="user", content="Inspect module A"),
+    Message(role="assistant", content="Module A reviewed."),
+    Message(role="user", content="Inspect module B"),
+    Message(role="assistant", content="Module B reviewed."),
+    Message(role="user", content="Fix failing test"),
 ]
 
-compacted = ContextCompactor().compact(
-    messages=history,
-    max_messages=4,
-    keep_first=1,
-    keep_last=2,
+compacted = client.context_compact_messages(
+    ContextCompactMessagesRequest(messages=history, max_messages=4, keep_first=1, keep_last=2)
 )
 print(f"Compacted from {len(history)} to {len(compacted)} messages")
+client.close()
 ```
 
 </TabItem>
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import { ContextCompactor, IshClient } from "ish-harness";
+import { IshClient } from "ish-harness";
 
-const client = new IshClient();
-try {
-  const history = [
-    { role: "system", content: "You are a coding assistant." },
-    { role: "user", content: "Inspect module A" },
-    { role: "assistant", content: "Module A reviewed." },
-    { role: "user", content: "Inspect module B" },
-    { role: "assistant", content: "Module B reviewed." },
-    { role: "user", content: "Fix failing test" },
-  ];
+const client = IshClient.open({});
+const history = [
+  { role: "system", content: "You are a coding assistant." },
+  { role: "user", content: "Inspect module A" },
+  { role: "assistant", content: "Module A reviewed." },
+  { role: "user", content: "Inspect module B" },
+  { role: "assistant", content: "Module B reviewed." },
+  { role: "user", content: "Fix failing test" },
+];
 
-  const compacted = new ContextCompactor(client).compact({
-    messages: history,
-    maxMessages: 4,
-    keepFirst: 1,
-    keepLast: 2,
-  });
-  console.log(`Compacted from ${history.length} to ${compacted.length} messages`);
-} finally {
-  client.close();
-}
+const compacted = client.contextCompactMessages({ messages: history, max_messages: 4, keep_first: 1, keep_last: 2 });
+console.log(`Compacted from ${history.length} to ${(compacted as unknown[]).length} messages`);
+client.close();
 ```
 
 </TabItem>
 <TabItem value="rust" label="Rust">
 
 ```rust
-use ish_harness::context::compact_messages;
-use ish_harness::data_plane::types::ChatMessage;
+use ish_harness::{
+    ClientOptions, ContextCompactMessagesRequest, ContextCompactMessagesRequestMessagesItem as Message, Error,
+    IshClient,
+};
 
-fn main() {
+fn message(role: &str, content: &str) -> Message {
+    Message { role: Some(role.into()), content: Some(content.into()), ..Default::default() }
+}
+
+fn main() -> Result<(), Error> {
+    let client = IshClient::open(ClientOptions::default())?;
     let history = vec![
-        ChatMessage::user("Inspect module A"),
-        ChatMessage::user("Inspect module B"),
-        ChatMessage::user("Inspect module C"),
-        ChatMessage::user("Fix failing test"),
+        message("system", "You are a coding assistant."),
+        message("user", "Inspect module A"),
+        message("assistant", "Module A reviewed."),
+        message("user", "Inspect module B"),
+        message("assistant", "Module B reviewed."),
+        message("user", "Fix failing test"),
     ];
+    let total = history.len();
 
-    let compacted = compact_messages(history, 3, 1, 1);
-    println!("Compacted to {} message(s)", compacted.len());
+    let compacted = client.context_compact_messages(ContextCompactMessagesRequest {
+        messages: Some(history),
+        max_messages: Some(4),
+        keep_first: Some(1),
+        keep_last: Some(2),
+    })?;
+    let kept = compacted.as_array().map_or(0, Vec::len);
+    println!("Compacted from {total} to {kept} messages");
+    client.close()
 }
 ```
 
@@ -126,29 +138,32 @@ fn main() {
 package main
 
 import (
-	"encoding/json"
 	"fmt"
 
 	"github.com/ish-harness/ish-harness/sdks/go/ish"
 )
 
+func message(role, content string) ish.ContextCompactMessagesRequestMessagesItem {
+	return ish.ContextCompactMessagesRequestMessagesItem{Role: &role, Content: &content}
+}
+
 func main() {
-	c, err := ish.NewClient("")
+	client, err := ish.OpenIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer client.Close()
 
 	history := []ish.ContextCompactMessagesRequestMessagesItem{
-		{Role: "system", Content: new("You are a coding assistant.")},
-		{Role: "user", Content: new("Inspect module A")},
-		{Role: "assistant", Content: new("Module A reviewed.")},
-		{Role: "user", Content: new("Inspect module B")},
-		{Role: "assistant", Content: new("Module B reviewed.")},
-		{Role: "user", Content: new("Fix failing test")},
+		message("system", "You are a coding assistant."),
+		message("user", "Inspect module A"),
+		message("assistant", "Module A reviewed."),
+		message("user", "Inspect module B"),
+		message("assistant", "Module B reviewed."),
+		message("user", "Fix failing test"),
 	}
 
-	res, err := ish.NewContextCompactor(c).Compact(ish.ContextCompactMessagesRequest{
+	compacted, err := client.ContextCompactMessages(ish.ContextCompactMessagesRequest{
 		Messages:    history,
 		MaxMessages: new(int64(4)),
 		KeepFirst:   new(int64(1)),
@@ -157,11 +172,7 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	var compacted []map[string]any
-	if err := json.Unmarshal(*res, &compacted); err != nil {
-		panic(err)
-	}
-	fmt.Printf("Compacted from %d to %d messages\n", len(history), len(compacted))
+	fmt.Printf("Compacted from %d to %d messages\n", len(history), len(compacted.([]any)))
 }
 ```
 
@@ -169,67 +180,65 @@ func main() {
 <TabItem value="csharp" label="C#">
 
 ```csharp
-using System;
 using Ish.Harness;
 
-using var client = new IshClient();
+using var client = IshClient.Open(new ClientOptions());
 
-ContextCompactMessagesRequestMessagesItem[] history =
-[
-    new() { Role = "system", Content = "You are a coding assistant." },
-    new() { Role = "user", Content = "Inspect module A" },
-    new() { Role = "assistant", Content = "Module A reviewed." },
-    new() { Role = "user", Content = "Inspect module B" },
-    new() { Role = "assistant", Content = "Module B reviewed." },
-    new() { Role = "user", Content = "Fix failing test" }
-];
+static ContextCompactMessagesRequestMessagesItem Message(string role, string content) => new() { Role = role, Content = content };
 
-var compacted = new ContextCompactor(client).Compact(new ContextCompactMessagesRequest
+var history = new List<ContextCompactMessagesRequestMessagesItem>
+{
+    Message("system", "You are a coding assistant."),
+    Message("user", "Inspect module A"),
+    Message("assistant", "Module A reviewed."),
+    Message("user", "Inspect module B"),
+    Message("assistant", "Module B reviewed."),
+    Message("user", "Fix failing test"),
+};
+
+var compacted = client.ContextCompactMessages(new ContextCompactMessagesRequest
 {
     Messages = history,
     MaxMessages = 4,
     KeepFirst = 1,
-    KeepLast = 2
+    KeepLast = 2,
 });
-Console.WriteLine($"Compacted from {history.Length} to {compacted.GetArrayLength()} messages");
+Console.WriteLine($"Compacted from {history.Count} to {compacted.GetArrayLength()} messages");
 ```
 
 </TabItem>
 <TabItem value="java" label="Java">
 
 ```java
-import com.fasterxml.jackson.databind.JsonNode;
+import io.github.ishharness.ClientOptions;
 import io.github.ishharness.ContextCompactMessagesRequest;
 import io.github.ishharness.ContextCompactMessagesRequestMessagesItem;
-import io.github.ishharness.ContextCompactor;
 import io.github.ishharness.IshClient;
 import java.util.List;
 
-public class CompactionExample {
+public class ReplCompaction {
   static ContextCompactMessagesRequestMessagesItem message(String role, String content) {
-    return ContextCompactMessagesRequestMessagesItem.builder().role(role).content(content).build();
+    return new ContextCompactMessagesRequestMessagesItem().withRole(role).withContent(content);
   }
 
   public static void main(String[] args) {
-    var history =
-        List.of(
-            message("system", "You are a coding assistant."),
-            message("user", "Inspect module A"),
-            message("assistant", "Module A reviewed."),
-            message("user", "Inspect module B"),
-            message("assistant", "Module B reviewed."),
-            message("user", "Fix failing test"));
+    try (var client = IshClient.open(new ClientOptions())) {
+      var history =
+          List.of(
+              message("system", "You are a coding assistant."),
+              message("user", "Inspect module A"),
+              message("assistant", "Module A reviewed."),
+              message("user", "Inspect module B"),
+              message("assistant", "Module B reviewed."),
+              message("user", "Fix failing test"));
 
-    try (var client = new IshClient()) {
-      JsonNode compacted =
-          new ContextCompactor(client)
-              .compact(
-                  ContextCompactMessagesRequest.builder()
-                      .messages(history)
-                      .maxMessages(4L)
-                      .keepFirst(1L)
-                      .keepLast(2L)
-                      .build());
+      var compacted =
+          client.contextCompactMessages(
+              new ContextCompactMessagesRequest()
+                  .withMessages(history)
+                  .withMaxMessages(4L)
+                  .withKeepFirst(1L)
+                  .withKeepLast(2L));
       System.out.println("Compacted from " + history.size() + " to " + compacted.size() + " messages");
     }
   }

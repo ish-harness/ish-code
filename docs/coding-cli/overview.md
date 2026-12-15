@@ -14,8 +14,8 @@ Control Plane.
 ## Build and configure
 
 Build `ish-code` with Rust and Cargo. Its Cargo path dependencies expect an
-`ish-harness` checkout next to the `ish-code` checkout. Set a model provider
-API key before running it:
+`ish-harness` 0.1.6 checkout next to the `ish-code` checkout (each dependency
+names `version = "0.1.6"`). Set a model provider API key before running it:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -53,10 +53,9 @@ general-purpose:
 
 - Compose an agent with a sandbox, `AGENTS.md` memory, a skill catalog, a
   context store and a plan for an application-specific workflow.
-- Python and TypeScript name these `Sandbox`, `AgentsMdMemory`, `SkillCatalog`,
-  `ContextStore` and `Plan`. Go, C# and Java expose the same features as
-  generated facades and handles (for example `AgentsMdCreateHandle`,
-  `PlanCreateHandle`).
+- Every SDK names these `Sandbox`, `AgentsMdMemory`, `SkillCatalog`,
+  `ContextStore` and `Plan`, and creates each from an explicit `IshClient`
+  with `create(client, request)`.
 - The SDKs have no `CodingClient`, coding-agent factory or coding-specific ABI
   operations.
 
