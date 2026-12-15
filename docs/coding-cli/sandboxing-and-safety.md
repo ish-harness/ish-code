@@ -34,8 +34,9 @@ can approve them.
   and `grep` resolve paths inside the configured workspace root.
 - The ordinary `execute` tool only sets the working directory and limits the
   run. The process can still read other host files and use the network.
-- For stronger isolation use a kernel sandbox (`KernelSandbox` in Python). For
-  untrusted code, use a container or VM with a minimal filesystem.
+- For stronger isolation create the `Sandbox` with `kernel_isolation` set
+  (`SandboxCreateRequest`, in every SDK). For untrusted code, use a container
+  or VM with a minimal filesystem.
 
 ## Network and secrets
 
@@ -43,21 +44,20 @@ can approve them.
 
 | SDK | Call |
 | --- | --- |
-| TypeScript | `SecurityClient.checkDomain` |
-| Go, C# | `Client.SecurityCheckDomain` |
-| Java | `ops().securityCheckDomain` |
-| Rust | `check_network_domain` |
+| Python | `IshClient.security_check_domain` |
+| TypeScript | `IshClient.securityCheckDomain` |
+| Rust | `IshClient::security_check_domain` |
+| Go, C# | `IshClient.SecurityCheckDomain` |
+| Java | `IshClient.securityCheckDomain` |
 
 - The result is a hostname allowlist decision, not an egress boundary.
 - It does not intercept requests, resolve DNS, constrain redirects or filter
   traffic. Ports are not part of the decision.
-- The Python SDK has no typed `NetworkPolicy`; do not import one.
 
 ### Secret masking
 
-- `SecretMasker` (Python, TypeScript) and the security masker handle
-  (`SecurityMaskerCreateHandle` in Go, C# and Java) redact values that the
-  application registered.
+- `SecretMasker` (in every SDK) redacts values that the application
+  registered with `register`.
 - They do not discover secrets automatically.
 
 ### `web.fetch_page`
@@ -83,40 +83,42 @@ outbound traffic.
 <TabItem value="python" label="Python" default>
 
 ```python
-from ish import PermissionRule, PermissionsManager, SecretMasker
+from ish import (
+    ClientOptions, IshClient, PermissionRule, PermissionsCheckRequest, PermissionsCreateRequest, PermissionsManager,
+    SecretMasker, SecurityMaskerCreateRequest, SecurityMaskerMaskRequest, SecurityMaskerRegisterRequest,
+)
 
-permissions = PermissionsManager(
+client = IshClient.open(ClientOptions())
+with PermissionsManager.create(client, PermissionsCreateRequest(
     rules=[PermissionRule(paths=[".env*", "secrets/**"], operations=["read", "write"], mode="deny")],
     default_mode="allow",
-)
-masker = SecretMasker()
-masker.register(secret="ghp_example_token", provenance="env")
+)) as permissions, SecretMasker.create(client, SecurityMaskerCreateRequest()) as masker:
+    masker.register(SecurityMaskerRegisterRequest(secret="ghp_example_token", provenance="env"))
 
-print("Read .env allowed:", permissions.check(operation="read", path=".env"))
-print("Masked:", masker.mask(text="Authorization: Bearer ghp_example_token"))
+    decision = permissions.explain(PermissionsCheckRequest(operation="read", path=".env"))
+    print("Read .env allowed:", decision.allowed)
+    print("Masked:", masker.mask(SecurityMaskerMaskRequest(text="Authorization: Bearer ghp_example_token")).text)
+client.close()
 ```
 
 </TabItem>
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import { IshClient, PermissionsManager, SecretMasker, SecurityClient } from "ish-harness";
+import { IshClient, PermissionsManager, SecretMasker } from "ish-harness";
 
-const client = new IshClient();
-const permissions = new PermissionsManager(
-  client,
-  { rules: [{ paths: [".env*", "secrets/**"], operations: ["read", "write"], mode: "deny" }], defaultMode: "allow" },
-);
-const security = new SecurityClient(client);
-const masker = new SecretMasker(client, { knownSecrets: ["ghp_example_token"] });
-
+const client = IshClient.open({});
+const permissions = PermissionsManager.create(client, {
+  rules: [{ paths: [".env*", "secrets/**"], operations: ["read", "write"], mode: "deny" }],
+  default_mode: "allow",
+});
+const masker = SecretMasker.create(client, {});
 try {
-  console.log("Read .env allowed:", permissions.check({ operation: "read", path: ".env" }));
-  console.log(
-    "Domain allowed (decision only):",
-    security.checkDomain({ url: "https://api.github.com/repos/org/app", allowedDomains: ["api.github.com"], defaultAllow: false }),
-  );
-  console.log("Masked:", masker.mask({ text: "Authorization: Bearer ghp_example_token" }));
+  masker.register({ secret: "ghp_example_token", provenance: "env" });
+
+  const decision = permissions.explain({ operation: "read", path: ".env" });
+  console.log("Read .env allowed:", decision.allowed);
+  console.log("Masked:", masker.mask({ text: "Authorization: Bearer ghp_example_token" }).text);
 } finally {
   masker.close();
   permissions.close();
@@ -128,27 +130,47 @@ try {
 <TabItem value="rust" label="Rust">
 
 ```rust
-use ish_harness::{check_network_domain, PermissionRule, PermissionsManager, SecretMasker};
+use ish_harness::{
+    ClientOptions, Error, IshClient, PermissionRule, PermissionsCheckRequest, PermissionsCreateRequest,
+    PermissionsManager, SecretMasker, SecurityMaskerCreateRequest, SecurityMaskerMaskRequest,
+    SecurityMaskerRegisterRequest,
+};
 
-fn main() {
-    let permissions = PermissionsManager::new(
-        vec![PermissionRule {
-            paths: vec![".env*".into(), "secrets/**".into()],
-            operations: vec!["read".into(), "write".into()],
-            mode: "deny".into(),
-        }],
-        "allow",
-    );
-    let domain_allowed = check_network_domain(
-        "https://api.github.com/repos/org/app",
-        &["api.github.com".to_string()],
-        false,
-    );
-    let masker = SecretMasker::new(vec!["ghp_example_token".to_string()]);
+fn main() -> Result<(), Error> {
+    let client = IshClient::open(ClientOptions::default())?;
+    let permissions = PermissionsManager::create(
+        &client,
+        PermissionsCreateRequest {
+            default_mode: Some("allow".into()),
+            rules: Some(vec![PermissionRule {
+                paths: Some(vec![".env*".into(), "secrets/**".into()]),
+                operations: Some(vec!["read".into(), "write".into()]),
+                mode: Some("deny".into()),
+            }]),
+        },
+    )?;
+    let masker = SecretMasker::create(&client, SecurityMaskerCreateRequest::default())?;
+    masker.register(SecurityMaskerRegisterRequest {
+        secret: Some("ghp_example_token".into()),
+        provenance: Some("env".into()),
+        ..Default::default()
+    })?;
 
-    println!("Read .env allowed: {}", permissions.check("read", ".env"));
-    println!("Domain allowed: {domain_allowed}");
-    println!("Masked: {}", masker.mask("Authorization: Bearer ghp_example_token"));
+    let decision = permissions.explain(PermissionsCheckRequest {
+        operation: Some("read".into()),
+        path: Some(".env".into()),
+        ..Default::default()
+    })?;
+    println!("Read .env allowed: {}", decision.allowed);
+    let masked = masker.mask(SecurityMaskerMaskRequest {
+        text: Some("Authorization: Bearer ghp_example_token".into()),
+        ..Default::default()
+    })?;
+    println!("Masked: {}", masked.text);
+
+    masker.close()?;
+    permissions.close()?;
+    client.close()
 }
 ```
 
@@ -165,16 +187,18 @@ import (
 )
 
 func main() {
-	c, err := ish.NewClient("")
+	client, err := ish.OpenIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer client.Close()
 
-	permissions, err := ish.NewPermissionsManager(c, ish.PermissionsCreateRequest{
-		Rules: []ish.PermissionRule{
-			{Paths: []string{".env*", "secrets/**"}, Operations: []string{"read", "write"}, Mode: new("deny")},
-		},
+	permissions, err := ish.CreatePermissionsManager(client, ish.PermissionsCreateRequest{
+		Rules: []ish.PermissionRule{{
+			Paths:      []string{".env*", "secrets/**"},
+			Operations: []string{"read", "write"},
+			Mode:       new("deny"),
+		}},
 		DefaultMode: new("allow"),
 	})
 	if err != nil {
@@ -182,24 +206,28 @@ func main() {
 	}
 	defer permissions.Close()
 
-	masker, err := ish.NewSecretMasker(c, ish.SecurityMaskerCreateRequest{
-		KnownSecrets:   []string{"ghp_example_token"},
-		DefaultTtlSecs: new(3600.0),
-	})
+	masker, err := ish.CreateSecretMasker(client, ish.SecurityMaskerCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
 	defer masker.Close()
+	if _, err := masker.Register(ish.SecurityMaskerRegisterRequest{
+		Secret:     new("ghp_example_token"),
+		Provenance: new("env"),
+	}); err != nil {
+		panic(err)
+	}
 
-	security := ish.NewSecurityClient(c)
-	allowed, _ := permissions.Check(ish.PermissionsCheckRequest{Operation: new("read"), Path: new(".env")})
-	domainAllowed, _ := security.CheckDomain(ish.SecurityCheckDomainRequest{
-		Url:            new("https://api.github.com/repos/org/app"),
-		AllowedDomains: []string{"api.github.com"},
-		DefaultAllow:   new(false),
-	})
-	masked, _ := masker.Mask(ish.SecurityMaskerMaskRequest{Text: new("Authorization: Bearer ghp_example_token"), Provenance: new("cli")})
-	fmt.Println("Read .env allowed:", allowed, "Domain allowed:", domainAllowed, "Masked:", masked)
+	decision, err := permissions.Explain(ish.PermissionsCheckRequest{Operation: new("read"), Path: new(".env")})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("Read .env allowed:", decision.Allowed)
+	masked, err := masker.Mask(ish.SecurityMaskerMaskRequest{Text: new("Authorization: Bearer ghp_example_token")})
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println("Masked:", masked.Text)
 }
 ```
 
@@ -207,84 +235,60 @@ func main() {
 <TabItem value="csharp" label="C#">
 
 ```csharp
-using System;
 using Ish.Harness;
 
-using var client = new IshClient();
-using var permissions = new PermissionsManager(client, new PermissionsCreateRequest
+using var client = IshClient.Open(new ClientOptions());
+using var permissions = PermissionsManager.Create(client, new PermissionsCreateRequest
 {
+    Rules = [new PermissionRule { Paths = [".env*", "secrets/**"], Operations = ["read", "write"], Mode = "deny" }],
     DefaultMode = "allow",
-    Rules = [new PermissionRule { Paths = [".env*", "secrets/**"], Operations = ["read", "write"], Mode = "deny" }]
 });
-var masker = client.SecurityMaskerCreate(new SecurityMaskerCreateRequest { KnownSecrets = ["ghp_example_token"] });
+using var masker = SecretMasker.Create(client, new SecurityMaskerCreateRequest());
+masker.Register(new SecurityMaskerRegisterRequest { Secret = "ghp_example_token", Provenance = "env" });
 
-var readEnv = permissions.Check(new PermissionsCheckRequest { Operation = "read", Path = ".env" });
-var domain = client.SecurityCheckDomain(new SecurityCheckDomainRequest
-{
-    Url = "https://api.github.com/repos/org/app",
-    AllowedDomains = ["api.github.com"],
-    DefaultAllow = false
-});
-var masked = client.SecurityMaskerMask(new SecurityMaskerMaskRequest { Handle = masker.Handle, Text = "Authorization: Bearer ghp_example_token" });
-
-Console.WriteLine("Read .env allowed: " + readEnv);
-Console.WriteLine("Domain allowed: " + domain.Allowed);
-Console.WriteLine("Masked: " + masked.Text);
-
-client.HandleClose(new HandleCloseRequest { Handle = masker.Handle });
+var decision = permissions.Explain(new PermissionsCheckRequest { Operation = "read", Path = ".env" });
+Console.WriteLine($"Read .env allowed: {decision.Allowed}");
+Console.WriteLine($"Masked: {masker.Mask(new SecurityMaskerMaskRequest { Text = "Authorization: Bearer ghp_example_token" }).Text}");
 ```
 
 </TabItem>
 <TabItem value="java" label="Java">
 
 ```java
-import io.github.ishharness.*;
+import io.github.ishharness.ClientOptions;
+import io.github.ishharness.IshClient;
+import io.github.ishharness.PermissionRule;
+import io.github.ishharness.PermissionsCheckRequest;
+import io.github.ishharness.PermissionsCreateRequest;
+import io.github.ishharness.PermissionsManager;
+import io.github.ishharness.SecretMasker;
+import io.github.ishharness.SecurityMaskerCreateRequest;
+import io.github.ishharness.SecurityMaskerMaskRequest;
+import io.github.ishharness.SecurityMaskerRegisterRequest;
 import java.util.List;
 
-public class SafetyControlsExample {
-  // The masker's Rust handle, released on close.
-  record MaskerHandle(IshClient client, String handle) implements AutoCloseable {
-    @Override
-    public void close() {
-      client.handleClose(HandleCloseRequest.builder().handle(handle).build());
-    }
-  }
-
+public class SafetyControls {
   public static void main(String[] args) {
-    try (var client = new IshClient();
+    try (var client = IshClient.open(new ClientOptions());
         var permissions =
-            new PermissionsManager(
+            PermissionsManager.create(
                 client,
-                PermissionsCreateRequest.builder()
-                    .defaultMode("allow")
-                    .rules(
+                new PermissionsCreateRequest()
+                    .withRules(
                         List.of(
-                            PermissionRule.builder()
-                                .paths(List.of(".env*", "secrets/**"))
-                                .operations(List.of("read", "write"))
-                                .mode("deny")
-                                .build()))
-                    .build());
-        var masker =
-            new MaskerHandle(
-                client,
-                client
-                    .securityMaskerCreate(
-                        SecurityMaskerCreateRequest.builder().knownSecrets(List.of("ghp_example_token")).build())
-                    .handle())) {
-      System.out.println("Read .env allowed: "
-          + permissions.check(PermissionsCheckRequest.builder().operation("read").path(".env").build()));
-      System.out.println("Domain allowed: "
-          + client.securityCheckDomain(SecurityCheckDomainRequest.builder()
-                  .url("https://api.github.com/repos/org/app")
-                  .allowedDomains(List.of("api.github.com"))
-                  .defaultAllow(false)
-                  .build())
-              .allowed());
-      System.out.println("Masked: "
-          + client.securityMaskerMask(SecurityMaskerMaskRequest.builder()
-                  .handle(masker.handle).text("Authorization: Bearer ghp_example_token").build())
-              .text());
+                            new PermissionRule()
+                                .withPaths(List.of(".env*", "secrets/**"))
+                                .withOperations(List.of("read", "write"))
+                                .withMode("deny")))
+                    .withDefaultMode("allow"));
+        var masker = SecretMasker.create(client, new SecurityMaskerCreateRequest())) {
+      masker.register(new SecurityMaskerRegisterRequest().withSecret("ghp_example_token").withProvenance("env"));
+
+      var decision = permissions.explain(new PermissionsCheckRequest().withOperation("read").withPath(".env"));
+      System.out.println("Read .env allowed: " + decision.allowed());
+      System.out.println(
+          "Masked: "
+              + masker.mask(new SecurityMaskerMaskRequest().withText("Authorization: Bearer ghp_example_token")).text());
     }
   }
 }

@@ -39,8 +39,7 @@ to restore the workspace state from before the latest agent turn.
 
 The six `ish-harness` SDKs expose the same general runtime primitives. When an
 application needs workspace access, compose an agent with a Rust-backed
-`Sandbox` and `AGENTS.md` memory (`AgentsMdMemory` in Python and TypeScript,
-the `AgentsMd` handle in Go, C# and Java). Use [agents](../primitives/agents),
+`Sandbox` and `AGENTS.md` memory (`AgentsMdMemory`). Use [agents](../primitives/agents),
 [sandbox integrations](../integrations/sandboxes), and
 [repository instructions](../memory/repository-memory) for language-specific
 examples. No SDK-specific coding factory is required.

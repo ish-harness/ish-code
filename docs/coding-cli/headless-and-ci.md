@@ -73,26 +73,39 @@ Each SDK can run one bounded agent task and print JSON:
 import asyncio
 import json
 import time
-from ish import Agent, AgentRequest, filesystem_tools
+
+from ish import (
+    AgentHandlers, AgentRunRequest, AgentRunRequestCostRateProvenance, ClientOptions, IshClient, ModelConfig,
+    Sandbox, SandboxCreateRequest, SandboxToolsRequest, ToolDescriptor,
+)
+
 
 async def main() -> None:
-    with filesystem_tools(root_dir=".") as tool_set:
-        agent = Agent(request=AgentRequest(
-            agent_name="ci_runner",
-            model="gpt-4o-mini",
-            instructions="Inspect the repo and respond concisely.",
-            tools=tool_set.tools,
-            max_turns=6,
-            # A cost budget needs prices plus their provenance; stale prices are rejected.
-            max_cost_usd=0.50,
-            prompt_cost_per_million_tokens=0.15,
-            completion_cost_per_million_tokens=0.60,
-            cost_rate_provenance={
-                "source": "openai-pricing", "revision": "2026-12", "expires_at_unix": time.time() + 86400,
-            },
-        ))
-        result = await agent.run_async("Summarize repository status and open TODOs.")
-        print(json.dumps({"content": result.content}))
+    client = await IshClient.open_async(ClientOptions())
+    # Read-only repository tools: the sandbox's tools that never mutate the workspace.
+    async with await Sandbox.create_async(client, SandboxCreateRequest(root_dir=".")) as sandbox:
+        tools = (await sandbox.agent_tools_async(SandboxToolsRequest())).tools
+        response = await client.agent_run_async(
+            AgentRunRequest(
+                agent_name="ci_runner",
+                model=ModelConfig(name="gpt-4o-mini"),
+                system_prompt="Inspect the repo and respond concisely.",
+                user_prompt="Summarize repository status and open TODOs.",
+                tools=[ToolDescriptor(**tool) for tool in tools if tool["read_only"]],
+                max_turns=6,
+                # A cost budget needs prices plus their provenance; stale prices are rejected.
+                max_cost_usd=0.50,
+                prompt_cost_per_million_tokens=0.15,
+                completion_cost_per_million_tokens=0.60,
+                cost_rate_provenance=AgentRunRequestCostRateProvenance(
+                    source="openai-pricing", revision="2026-12", expires_at_unix=time.time() + 86400,
+                ),
+            ),
+            AgentHandlers(),
+        )
+        print(json.dumps({"content": response.content}))
+    await client.close_async()
+
 
 asyncio.run(main())
 ```
@@ -101,30 +114,35 @@ asyncio.run(main())
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import { Agent, filesystemTools, IshClient } from "ish-harness";
+import { IshClient, Sandbox, type ToolDescriptor } from "ish-harness";
 
-const client = new IshClient();
-const toolSet = filesystemTools(".");
-const agent = new Agent(client, {
-  agent_name: "ci_runner",
-  model: "gpt-4o-mini",
-  instructions: "Inspect the repo and respond concisely.",
-  tools: [...toolSet.tools],
-  max_turns: 6,
-  // A cost budget needs prices plus their provenance; stale prices are rejected.
-  max_cost_usd: 0.50,
-  prompt_cost_per_million_tokens: 0.15,
-  completion_cost_per_million_tokens: 0.60,
-  cost_rate_provenance: {
-    source: "openai-pricing", revision: "2026-12", expires_at_unix: Date.now() / 1000 + 86400,
-  },
-});
-
+const noHandlers = { tools: [], workflows: [], hostSubagents: [], hostPersistence: {} };
+const client = IshClient.open({});
+// Read-only repository tools: the sandbox's tools that never mutate the workspace.
+const sandbox = Sandbox.create(client, { root_dir: "." });
 try {
-  const result = await agent.runAsync("Summarize repository status and open TODOs.");
-  console.log(JSON.stringify({ content: result.content }));
+  const tools = sandbox.agentTools({}).tools.filter((tool) => tool.read_only) as ToolDescriptor[];
+  const response = await client.agentRunAsync(
+    {
+      agent_name: "ci_runner",
+      model: { name: "gpt-4o-mini" },
+      system_prompt: "Inspect the repo and respond concisely.",
+      user_prompt: "Summarize repository status and open TODOs.",
+      tools,
+      max_turns: 6,
+      // A cost budget needs prices plus their provenance; stale prices are rejected.
+      max_cost_usd: 0.5,
+      prompt_cost_per_million_tokens: 0.15,
+      completion_cost_per_million_tokens: 0.6,
+      cost_rate_provenance: {
+        source: "openai-pricing", revision: "2026-12", expires_at_unix: Date.now() / 1000 + 86400,
+      },
+    },
+    noHandlers,
+  );
+  console.log(JSON.stringify({ content: response.content }));
 } finally {
-  toolSet.close();
+  sandbox.close();
   client.close();
 }
 ```
@@ -133,28 +151,58 @@ try {
 <TabItem value="rust" label="Rust">
 
 ```rust
-use std::sync::Arc;
-use ish_harness::{Agent, OpenAIModel};
-use serde_json::json;
+use ish_harness::{
+    AgentHandlers, AgentRunRequest, AgentRunRequestCostRateProvenance, ClientOptions, IshClient, ModelConfig,
+    Sandbox, SandboxCreateRequest, SandboxToolsRequest, ToolDescriptor,
+};
+use serde_json::{from_value, json, to_value};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let api_key = std::env::var("OPENAI_API_KEY")?;
-    let model = Arc::new(OpenAIModel::new(
-        "gpt-4o-mini".to_string(),
-        std::env::var("OPENAI_BASE_URL").unwrap_or_else(|_| "https://api.openai.com/v1".to_string()),
-        api_key,
-        0.0,
-    ));
+    let client = IshClient::open_async(ClientOptions::default()).await?;
+    // Read-only repository tools: the sandbox's tools that never mutate the workspace.
+    let sandbox = Sandbox::create_async(
+        &client,
+        SandboxCreateRequest { root_dir: Some(".".into()), ..Default::default() },
+    )
+    .await?;
+    let tools = sandbox.agent_tools_async(SandboxToolsRequest::default()).await?.tools;
+    let tools = tools
+        .into_iter()
+        .filter(|tool| tool.get("read_only") == Some(&json!(true)))
+        .map(|tool| from_value::<ToolDescriptor>(to_value(tool)?))
+        .collect::<Result<Vec<_>, _>>()?;
 
-    let agent = Agent::builder(model)
-        .name("ci_runner")
-        .instructions("Inspect the repo and respond concisely.")
-        .max_turns(6)
-        .build()?;
-
-    let result = agent.run("Summarize repository status and open TODOs.").await?;
-    println!("{}", json!({ "content": result.content }));
+    let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64() + 86_400.0;
+    let response = client
+        .agent_run_async(
+            AgentRunRequest {
+                agent_name: Some("ci_runner".into()),
+                model: Some(ModelConfig { name: Some("gpt-4o-mini".into()), ..Default::default() }),
+                system_prompt: Some("Inspect the repo and respond concisely.".into()),
+                user_prompt: Some("Summarize repository status and open TODOs.".into()),
+                tools: Some(tools),
+                max_turns: Some(6),
+                // A cost budget needs prices plus their provenance; stale prices are rejected.
+                max_cost_usd: Some(0.50.into()),
+                prompt_cost_per_million_tokens: Some(0.15.into()),
+                completion_cost_per_million_tokens: Some(0.60.into()),
+                cost_rate_provenance: Some(AgentRunRequestCostRateProvenance {
+                    source: Some("openai-pricing".into()),
+                    revision: Some("2026-12".into()),
+                    expires_at_unix: Some(expires.into()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            AgentHandlers::default(),
+            None,
+        )
+        .await?;
+    println!("{}", json!({ "content": response.content }));
+    sandbox.close_async().await?;
+    client.close_async().await?;
     Ok(())
 }
 ```
@@ -175,25 +223,39 @@ import (
 )
 
 func main() {
-	c, err := ish.NewClient("")
+	client, err := ish.OpenIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer client.Close()
 
-	toolSet, err := ish.FilesystemTools(".", nil)
+	// Read-only repository tools: the sandbox's tools that never mutate the workspace.
+	sandbox, err := ish.CreateSandbox(client, ish.SandboxCreateRequest{RootDir: new(".")})
 	if err != nil {
 		panic(err)
 	}
-	defer toolSet.Close()
-	tools, err := ish.ToolFromDescriptors(toolSet.Tools())
+	defer sandbox.Close()
+	sandboxTools, err := sandbox.AgentTools(ish.SandboxToolsRequest{})
 	if err != nil {
 		panic(err)
+	}
+	var tools []ish.ToolDescriptor
+	for _, tool := range sandboxTools.Tools {
+		if readOnly, _ := tool["read_only"].(bool); !readOnly {
+			continue
+		}
+		encoded, _ := json.Marshal(tool)
+		var descriptor ish.ToolDescriptor
+		if err := json.Unmarshal(encoded, &descriptor); err != nil {
+			panic(err)
+		}
+		tools = append(tools, descriptor)
 	}
 
-	res, err := c.Run(context.Background(), ish.AgentRequest{
-		Model:        ish.ModelConfigFromName("gpt-4o-mini"),
-		Instructions: new("Inspect the repo and respond concisely."),
+	res, err := client.AgentRun(context.Background(), ish.AgentRunRequest{
+		AgentName:    new("ci_runner"),
+		Model:        &ish.ModelConfig{Name: new("gpt-4o-mini")},
+		SystemPrompt: new("Inspect the repo and respond concisely."),
 		UserPrompt:   new("Summarize repository status and open TODOs."),
 		Tools:        tools,
 		MaxTurns:     new(int64(6)),
@@ -202,13 +264,15 @@ func main() {
 		PromptCostPerMillionTokens:     new(0.15),
 		CompletionCostPerMillionTokens: new(0.60),
 		CostRateProvenance: &ish.AgentRunRequestCostRateProvenance{
-			Source: "openai-pricing", Revision: "2026-12", ExpiresAtUnix: float64(time.Now().Add(24 * time.Hour).Unix()),
+			Source:        new("openai-pricing"),
+			Revision:      new("2026-12"),
+			ExpiresAtUnix: new(float64(time.Now().Add(24 * time.Hour).Unix())),
 		},
-	})
+	}, ish.AgentHandlers{})
 	if err != nil {
 		panic(err)
 	}
-	encoded, _ := json.Marshal(res)
+	encoded, _ := json.Marshal(map[string]string{"content": res.Content})
 	fmt.Println(string(encoded))
 }
 ```
@@ -217,73 +281,106 @@ func main() {
 <TabItem value="csharp" label="C#">
 
 ```csharp
-using System;
 using System.Text.Json;
 using Ish.Harness;
 
-using var client = new IshClient();
-using var toolSet = Functions.FilesystemTools(".");
+using var client = IshClient.Open(new ClientOptions());
 
-// A cost cap needs per-token prices plus where they came from and when they expire.
-var rateCard = JsonSerializer.SerializeToElement(new
-{
-    source = "openai-pricing",
-    revision = "2026-12",
-    expires_at_unix = DateTimeOffset.UtcNow.AddDays(30).ToUnixTimeSeconds()
-});
+// Read-only repository tools: the sandbox's tools that never mutate the workspace.
+using var sandbox = Sandbox.Create(client, new SandboxCreateRequest { RootDir = "." });
+var tools = sandbox.AgentTools(new SandboxToolsRequest()).Tools
+    .Where(tool => tool.TryGetValue("read_only", out var readOnly) && readOnly.ValueKind == JsonValueKind.True)
+    .Select(tool => JsonSerializer.SerializeToElement(tool).Deserialize<ToolDescriptor>()!)
+    .ToList();
 
-var agent = new Agent(client, new AgentRequest
+var response = await client.AgentRunAsync(new AgentRunRequest
 {
     AgentName = "ci_runner",
-    Model = "gpt-4o-mini",
-    Instructions = "Inspect the repo and respond concisely.",
-    Tools = Tool.FromDescriptors(toolSet.Tools),
+    Model = new ModelConfig { Name = "gpt-4o-mini" },
+    SystemPrompt = "Inspect the repo and respond concisely.",
+    UserPrompt = "Summarize repository status and open TODOs.",
+    Tools = tools,
     MaxTurns = 6,
+    // A cost budget needs prices plus their provenance; stale prices are rejected.
     MaxCostUsd = 0.50,
     PromptCostPerMillionTokens = 0.15,
     CompletionCostPerMillionTokens = 0.60,
-    CostRateProvenance = rateCard
-});
-var result = await agent.RunAsync("Summarize repository status and open TODOs.");
-Console.WriteLine(result.GetRawText());
+    CostRateProvenance = new AgentRunRequestCostRateProvenance
+    {
+        Source = "openai-pricing",
+        Revision = "2026-12",
+        ExpiresAtUnix = DateTimeOffset.UtcNow.AddDays(1).ToUnixTimeSeconds(),
+    },
+}, new AgentHandlers());
+Console.WriteLine(JsonSerializer.Serialize(new { content = response.Content }));
 ```
 
 </TabItem>
 <TabItem value="java" label="Java">
 
 ```java
+import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.ishharness.Functions;
+import io.github.ishharness.AgentHandlers;
+import io.github.ishharness.AgentRunRequest;
+import io.github.ishharness.AgentRunRequestCostRateProvenance;
+import io.github.ishharness.ClientOptions;
 import io.github.ishharness.IshClient;
+import io.github.ishharness.ModelConfig;
+import io.github.ishharness.Sandbox;
+import io.github.ishharness.SandboxCreateRequest;
+import io.github.ishharness.SandboxToolsRequest;
+import io.github.ishharness.ToolDescriptor;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.List;
+import java.util.Map;
 
-public class HeadlessCiExample {
+public class HeadlessCi {
   public static void main(String[] args) {
     var mapper = new ObjectMapper();
-    try (var client = new IshClient();
-        var toolSet = Functions.filesystemTools(".")) {
-      // A cost cap needs per-token prices plus where they came from and when they expire.
-      var rateCard =
-          mapper.createObjectNode()
-              .put("source", "openai-pricing")
-              .put("revision", "2026-12")
-              .put("expires_at_unix", Instant.now().plus(Duration.ofDays(30)).getEpochSecond());
-      var request =
-          new IshClient.AgentRequest("Summarize repository status and open TODOs.")
-              .agentName("ci_runner")
-              .model("gpt-4o-mini")
-              .instructions("Inspect the repo and respond concisely.")
-              .promptCostPerMillionTokens(0.15)
-              .completionCostPerMillionTokens(0.60)
-              .costRateProvenance(rateCard)
-              .maxTurns(6)
-              .maxCostUsd(0.50);
-      request.addTools(IshClient.Tool.fromDescriptors(mapper.valueToTree(toolSet.tools())));
+    try (var client = IshClient.open(new ClientOptions());
+        // Read-only repository tools: the sandbox's tools that never mutate the workspace.
+        var sandbox = Sandbox.create(client, new SandboxCreateRequest().withRootDir("."))) {
+      List<ToolDescriptor> tools =
+          sandbox.agentTools(new SandboxToolsRequest()).tools().stream()
+              .filter(tool -> tool.get("read_only").asBoolean())
+              .map(
+                  tool ->
+                      new ToolDescriptor()
+                          .withName(tool.get("name").asText())
+                          .withOperation(tool.get("operation").asText())
+                          .withDescription(tool.get("description").asText())
+                          .withParameters(
+                              mapper.convertValue(
+                                  tool.get("parameters"), new TypeReference<Map<String, JsonNode>>() {}))
+                          .withBasePayload(
+                              mapper.convertValue(
+                                  tool.get("base_payload"), new TypeReference<Map<String, JsonNode>>() {}))
+                          .withResultTextField(tool.get("result_text_field").asText()))
+              .toList();
 
-      JsonNode result = client.runAsync(request).join();
-      System.out.println(result.toString());
+      var request =
+          new AgentRunRequest()
+              .withAgentName("ci_runner")
+              .withModel(new ModelConfig().withName("gpt-4o-mini"))
+              .withSystemPrompt("Inspect the repo and respond concisely.")
+              .withUserPrompt("Summarize repository status and open TODOs.")
+              .withTools(tools)
+              .withMaxTurns(6L)
+              // A cost budget needs prices plus their provenance; stale prices are rejected.
+              .withMaxCostUsd(0.50)
+              .withPromptCostPerMillionTokens(0.15)
+              .withCompletionCostPerMillionTokens(0.60)
+              .withCostRateProvenance(
+                  new AgentRunRequestCostRateProvenance()
+                      .withSource("openai-pricing")
+                      .withRevision("2026-12")
+                      .withExpiresAtUnix((double) Instant.now().plus(Duration.ofDays(1)).getEpochSecond()));
+
+      var response = client.agentRunAsync(request, new AgentHandlers(), null).join();
+      System.out.println(mapper.createObjectNode().put("content", response.content()));
     }
   }
 }

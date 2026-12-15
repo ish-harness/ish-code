@@ -25,94 +25,127 @@ ish-code serve-acp --workspace . --model gpt-4o-mini
 Embed the same Rust-backed ACP session protocol in your own stdio daemon or
 editor bridge:
 
-- `ACPServer` in every SDK; Python also has `AcpSessionManager`.
-- Each line read from stdin is one JSON-RPC message; write each reply as one line.
+- `ACPServer` in every SDK, created with `ACPServer.create(client, request)` (`CreateACPServer` in Go).
+- Each line read from stdin is one JSON-RPC message; `serve_rpc` answers it with one reply to write as one line.
+- Rust answers the protocol itself. For a `session/prompt` turn it calls the `agent_prompt` handler you pass,
+  with the prompt and session id, and sends the string you return back as the turn's response. A handler that
+  fails ends only that turn, as a JSON-RPC error; the loop keeps serving.
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
 
 ```python
-import asyncio
 import json
 import sys
-from ish import ACPServer, Agent, AgentRequest
 
-async def main() -> None:
-    agent = Agent(request=AgentRequest(agent_name="ide_agent", model="gpt-4o-mini"))
-    server = ACPServer()
-    server.set_runner(lambda prompt, _session_id: agent.run_async(prompt))
+from ish import (
+    AcpCreateRequest, AcpServeRpcRequest, ACPServer, AgentHandlers, AgentRunRequest, ClientOptions, IshClient,
+    ModelConfig, ToolHandler,
+)
 
-    try:
-        for line in sys.stdin:
-            line = line.strip()
-            if not line:
-                continue
-            response = await server.handle_rpc_async(line)
-            if response is not None:
-                print(json.dumps(response), flush=True)
-    finally:
-        server.close()
+client = IshClient.open(ClientOptions())
 
-asyncio.run(main())
+
+def agent_prompt(_name, arguments, _cancellation):
+    # Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+    response = client.agent_run(
+        AgentRunRequest(
+            agent_name="ide_agent",
+            model=ModelConfig(name="gpt-4o-mini"),
+            user_prompt=arguments["prompt"],
+        ),
+        AgentHandlers(),
+    )
+    return response.content
+
+
+with ACPServer.create(client, AcpCreateRequest()) as server:
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        reply = server.serve_rpc(AcpServeRpcRequest(request=line), {"agent_prompt": ToolHandler.blocking(agent_prompt)})
+        print(json.dumps(reply.response), flush=True)
+client.close()
 ```
 
 </TabItem>
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import * as readline from "node:readline";
-import { ACPServer, Agent, IshClient } from "ish-harness";
+import { createInterface } from "node:readline";
+import { ACPServer, IshClient, ToolHandler } from "ish-harness";
 
-const client = new IshClient();
-const agent = new Agent(client, { agent_name: "ide_agent", model: "gpt-4o-mini" });
-const server = new ACPServer(client);
-server.setRunner(async (prompt) => (await agent.runAsync(prompt)).content);
+const noHandlers = { tools: [], workflows: [], hostSubagents: [], hostPersistence: {} };
+const client = IshClient.open({});
+const server = ACPServer.create(client, {});
+// Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+const agentPrompt = ToolHandler.asynchronous(async (_name, args) => {
+  const response = await client.agentRunAsync(
+    { agent_name: "ide_agent", model: { name: "gpt-4o-mini" }, user_prompt: (args as { prompt: string }).prompt },
+    noHandlers,
+  );
+  return response.content;
+});
 
-const rl = readline.createInterface({ input: process.stdin, crlfDelay: Infinity });
-for await (const line of rl) {
-  if (!line.trim()) continue;
-  const response = await server.handleRpcAsync(line);
-  if (response !== null && response !== undefined) {
-    process.stdout.write(JSON.stringify(response) + "\n");
+try {
+  for await (const line of createInterface({ input: process.stdin })) {
+    if (!line.trim()) continue;
+    const reply = await server.serveRpcAsync({ request: line.trim() }, { agent_prompt: agentPrompt });
+    console.log(JSON.stringify(reply.response));
   }
+} finally {
+  server.close();
+  client.close();
 }
-
-server.close();
-client.close();
 ```
 
 </TabItem>
 <TabItem value="rust" label="Rust">
 
 ```rust
-use std::io::{self, BufRead, Write};
-use ish_harness::data_plane::protocols::AcpSessionManager;
-use serde_json::json;
+use ish_harness::{
+    AcpCreateRequest, AcpServeRpcRequest, ACPServer, AgentHandlers, AgentRunRequest, ClientOptions, Error, IshClient,
+    Json, ModelConfig, ToolHandler,
+};
+use std::collections::BTreeMap;
+use std::io::BufRead;
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let manager = AcpSessionManager::new();
-    let stdin = io::stdin();
-    let mut stdout = io::stdout();
+fn main() -> Result<(), Error> {
+    let client = IshClient::open(ClientOptions::default())?;
+    let server = ACPServer::create(&client, AcpCreateRequest::default())?;
 
-    for line in stdin.lock().lines() {
-        let line = line?;
+    // Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+    let runner = client.clone();
+    let agent_prompt = ToolHandler::blocking(move |_name, arguments, _cancel| {
+        let response = runner.agent_run(
+            AgentRunRequest {
+                agent_name: Some("ide_agent".into()),
+                model: Some(ModelConfig { name: Some("gpt-4o-mini".into()), ..Default::default() }),
+                user_prompt: arguments["prompt"].as_str().map(str::to_owned),
+                ..Default::default()
+            },
+            AgentHandlers::default(),
+            None,
+        )?;
+        Ok(Json::String(response.content))
+    });
+
+    for line in std::io::stdin().lock().lines() {
+        let line = line.expect("stdin is readable");
         if line.trim().is_empty() {
             continue;
         }
-        let (needs_prompt, resp_or_id, _sid, prompt) = manager.handle_rpc(&line);
-        if needs_prompt {
-            let reply = json!({
-                "jsonrpc": "2.0",
-                "id": serde_json::from_str::<serde_json::Value>(&resp_or_id)?,
-                "result": { "response": format!("Handled: {prompt}") }
-            });
-            writeln!(stdout, "{reply}")?;
-        } else if !resp_or_id.is_empty() {
-            writeln!(stdout, "{resp_or_id}")?;
-        }
-        stdout.flush()?;
+        let handlers = BTreeMap::from([("agent_prompt".to_string(), agent_prompt.clone())]);
+        let reply = server.serve_rpc(
+            AcpServeRpcRequest { request: Some(line.trim().into()), ..Default::default() },
+            handlers,
+            None,
+        )?;
+        println!("{}", reply.response);
     }
-    Ok(())
+    server.close()?;
+    client.close()
 }
 ```
 
@@ -134,37 +167,46 @@ import (
 )
 
 func main() {
-	c, err := ish.NewClient("")
+	client, err := ish.OpenIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer client.Close()
 
-	model := ish.ModelConfigFromName("gpt-4o-mini")
-	server, err := ish.NewACPServer(c)
+	server, err := ish.CreateACPServer(client, ish.AcpCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
-	server.SetRunner(func(ctx context.Context, prompt, sessionID string) (string, error) {
-		res, err := c.Run(ctx, ish.AgentRequest{Model: model, AgentName: new("ide_agent"), UserPrompt: new(prompt)})
-		if err != nil {
-			return "", err
-		}
-		return res.Content, nil
-	})
 	defer server.Close()
 
+	// Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+	agentPrompt := ish.BlockingToolHandler(func(ctx context.Context, _ string, arguments any) (any, error) {
+		prompt, _ := arguments.(map[string]any)["prompt"].(string)
+		response, err := client.AgentRun(ctx, ish.AgentRunRequest{
+			AgentName:  new("ide_agent"),
+			Model:      &ish.ModelConfig{Name: new("gpt-4o-mini")},
+			UserPrompt: &prompt,
+		}, ish.AgentHandlers{})
+		if err != nil {
+			return nil, err
+		}
+		return response.Content, nil
+	})
+
 	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(make([]byte, 0, 1<<20), 16<<20)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" {
 			continue
 		}
-		resp, err := server.HandleRPC(context.Background(), line)
-		if err == nil && resp != nil {
-			out, _ := json.Marshal(resp)
-			fmt.Println(string(out))
+		reply, err := server.ServeRpc(context.Background(), ish.AcpServeRpcRequest{Request: &line},
+			map[string]ish.ToolHandler{"agent_prompt": agentPrompt})
+		if err != nil {
+			panic(err)
 		}
+		encoded, _ := json.Marshal(reply.Response)
+		fmt.Println(string(encoded))
 	}
 }
 ```
@@ -173,27 +215,32 @@ func main() {
 <TabItem value="csharp" label="C#">
 
 ```csharp
-using System;
+using System.Text.Json;
 using Ish.Harness;
 
-using var client = new IshClient();
-var agent = new Agent(client, new AgentRequest
+using var client = IshClient.Open(new ClientOptions());
+using var server = ACPServer.Create(client, new AcpCreateRequest());
+
+// Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+var agentPrompt = ToolHandler.Asynchronous(async (_, arguments, cancellationToken) =>
 {
-    AgentName = "ide_agent",
-    Model = "gpt-4o-mini"
+    var response = await client.AgentRunAsync(new AgentRunRequest
+    {
+        AgentName = "ide_agent",
+        Model = new ModelConfig { Name = "gpt-4o-mini" },
+        UserPrompt = arguments.GetProperty("prompt").GetString(),
+    }, new AgentHandlers(), cancellationToken);
+    return JsonSerializer.SerializeToElement(response.Content);
 });
-using var server = new ACPServer(client);
-server.SetRunner((prompt, sessionId, cancellationToken) =>
-    agent.Run(prompt, cancellationToken).GetProperty("content").GetString() ?? "");
 
 string? line;
 while ((line = Console.ReadLine()) is not null)
 {
     if (string.IsNullOrWhiteSpace(line)) continue;
-    if (server.HandleRPC(line) is { } response)
-    {
-        Console.WriteLine(response.GetRawText());
-    }
+    var reply = await server.ServeRpcAsync(
+        new AcpServeRpcRequest { Request = line.Trim() },
+        new Dictionary<string, ToolHandler> { ["agent_prompt"] = agentPrompt });
+    Console.WriteLine(reply.Response.GetRawText());
 }
 ```
 
@@ -203,27 +250,49 @@ while ((line = Console.ReadLine()) is not null)
 ```java
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.ishharness.ACPServer;
-import io.github.ishharness.Agent;
+import io.github.ishharness.AcpCreateRequest;
+import io.github.ishharness.AcpServeRpcRequest;
+import io.github.ishharness.AgentHandlers;
+import io.github.ishharness.AgentRunRequest;
+import io.github.ishharness.ClientOptions;
 import io.github.ishharness.IshClient;
+import io.github.ishharness.ModelConfig;
+import io.github.ishharness.ToolHandler;
 import java.io.BufferedReader;
+import java.io.IOException;
 import java.io.InputStreamReader;
+import java.util.Map;
 
-public class IdeAcpBridgeExample {
-  public static void main(String[] args) throws Exception {
+public class IdeServer {
+  public static void main(String[] args) throws IOException {
     var mapper = new ObjectMapper();
-    try (var client = new IshClient();
-        var server = new ACPServer(client);
-        var reader = new BufferedReader(new InputStreamReader(System.in))) {
-      var agent = new Agent(client, new IshClient.AgentRequest("placeholder")
-          .agentName("ide_agent").model("gpt-4o-mini"));
-      server.setRunner((prompt, sessionId) -> agent.run(prompt).path("content").asText());
+    try (var client = IshClient.open(new ClientOptions());
+        var server = ACPServer.create(client, new AcpCreateRequest());
+        var input = new BufferedReader(new InputStreamReader(System.in))) {
+      // Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
+      ToolHandler agentPrompt =
+          ToolHandler.blocking(
+              (name, arguments, cancel) -> {
+                var response =
+                    client.agentRun(
+                        new AgentRunRequest()
+                            .withAgentName("ide_agent")
+                            .withModel(new ModelConfig().withName("gpt-4o-mini"))
+                            .withUserPrompt(arguments.get("prompt").asText()),
+                        new AgentHandlers(),
+                        cancel);
+                return mapper.valueToTree(response.content());
+              });
+
       String line;
-      while ((line = reader.readLine()) != null) {
-        if (line.isBlank()) continue;
-        var response = server.handleRPC(line);
-        if (response != null) {
-          System.out.println(mapper.writeValueAsString(response));
+      while ((line = input.readLine()) != null) {
+        if (line.isBlank()) {
+          continue;
         }
+        var reply =
+            server.serveRpc(
+                new AcpServeRpcRequest().withRequest(line.trim()), Map.of("agent_prompt", agentPrompt), null);
+        System.out.println(reply.response());
       }
     }
   }

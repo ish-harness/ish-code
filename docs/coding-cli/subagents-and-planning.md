@@ -30,42 +30,58 @@ Every SDK pairs a structured plan with Rust-owned subagent delegation:
 
 | SDK | Plan | `update_plan` tool | Subagents |
 | --- | --- | --- | --- |
-| Python | `Plan` | host `@tool` that calls `plan.update_steps` | `Agent(subagents=[...])` |
-| TypeScript | `Plan` | `plan.agentTools()` | `subagents` run option |
-| Rust | `PlanState` | `PlanState::update_steps` | `prepare_task_prompt` for child tasks |
-| Go, C#, Java | `PlanHandle` from `PlanCreateHandle` | `plan.AgentTools()` | `AgentRunRequest` subagents |
+| Python | `Plan.create(client, request)` | `plan.agent_tools(...)` | `AgentRunRequest.subagents` |
+| TypeScript | `Plan.create(client, request)` | `plan.agentTools(...)` | `AgentRunRequest.subagents` |
+| Rust | `Plan::create(&client, request)` | `plan.agent_tools(...)` | `AgentRunRequest.subagents` |
+| Go | `ish.CreatePlan(client, request)` | `plan.AgentTools(...)` | `AgentRunRequest.Subagents` |
+| C# | `Plan.Create(client, request)` | `plan.AgentTools(...)` | `AgentRunRequest.Subagents` |
+| Java | `Plan.create(client, request)` | `plan.agentTools(...)` | `AgentRunRequest.withSubagents(...)` |
 
 <Tabs groupId="language">
 <TabItem value="python" label="Python" default>
 
 ```python
 import asyncio
-from ish import Agent, AgentRequest, Plan, SubagentDefinition
 
-plan = Plan()
-plan.update_steps([
-    {"id": "1", "title": "Review auth diff", "status": "in_progress"},
-    {"id": "2", "title": "Run test suite", "status": "pending"},
-])
-print(plan.to_markdown())
+from ish import (
+    AgentHandlers, AgentRunRequest, AgentRunRequestSubagentsItem, ClientOptions, IshClient, ModelConfig, Plan,
+    PlanAgentToolsRequest, PlanCreateRequest, PlanMarkdownRequest, PlanUpdateRequest, PlanUpdateRequestStepsItem,
+    ToolDescriptor,
+)
+
 
 async def main() -> None:
-    reviewer = SubagentDefinition(
-        name="reviewer",
-        description="Review proposed edits for edge cases.",
-        instructions="Check proposed edits for edge cases.",
-        max_turns=4,
-    )
-    coordinator = Agent(request=AgentRequest(
-        agent_name="lead",
-        model="gpt-4o-mini",
-        instructions="Maintain a plan and delegate code reviews.",
-        tools=plan.agent_tools(),
-        subagents=[reviewer],
-    ))
-    result = await coordinator.run_async("Plan a security review for src/auth.py.")
-    print(result.content)
-    plan.close()
+    client = await IshClient.open_async(ClientOptions())
+    async with await Plan.create_async(client, PlanCreateRequest()) as plan:
+        await plan.update_steps_async(PlanUpdateRequest(steps=[
+            PlanUpdateRequestStepsItem(id="1", title="Review auth diff", status="in_progress"),
+            PlanUpdateRequestStepsItem(id="2", title="Run test suite", status="pending"),
+        ]))
+        print((await plan.to_markdown_async(PlanMarkdownRequest())).markdown)
+
+        plan_tools = (await plan.agent_tools_async(PlanAgentToolsRequest())).tools
+        response = await client.agent_run_async(
+            AgentRunRequest(
+                agent_name="lead",
+                model=ModelConfig(name="gpt-4o-mini"),
+                system_prompt="Maintain a plan and delegate code reviews.",
+                user_prompt="Plan a security review for src/auth.py.",
+                tools=[ToolDescriptor(
+                    name=tool.name, operation=tool.operation, description=tool.description, parameters=tool.parameters,
+                    base_payload=tool.base_payload, result_text_field=tool.result_text_field,
+                ) for tool in plan_tools],
+                subagents=[AgentRunRequestSubagentsItem(
+                    name="reviewer",
+                    description="Review proposed edits for edge cases.",
+                    instructions="Check proposed edits for edge cases.",
+                    max_turns=4,
+                )],
+            ),
+            AgentHandlers(),
+        )
+        print(response.content)
+    await client.close_async()
+
 
 asyncio.run(main())
 ```
@@ -74,34 +90,39 @@ asyncio.run(main())
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import { Agent, IshClient, Plan, SubagentDefinition } from "ish-harness";
+import { IshClient, Plan, type ToolDescriptor } from "ish-harness";
 
-const client = new IshClient();
-const plan = new Plan(client);
-const coordinator = new Agent(client, {
-  agent_name: "lead",
-  model: "gpt-4o-mini",
-  instructions: "Maintain a plan and delegate code reviews.",
-  tools: plan.agentTools(),
-  subagents: [
-    new SubagentDefinition({
-      name: "reviewer",
-      description: "Review proposed edits for edge cases.",
-      instructions: "Inspect diffs carefully and list bugs.",
-      max_turns: 4,
-    }),
-  ],
-});
-
+const noHandlers = { tools: [], workflows: [], hostSubagents: [], hostPersistence: {} };
+const client = IshClient.open({});
+const plan = Plan.create(client, {});
 try {
-  const markdown = plan.updateSteps({ steps: [
-    { id: "1", title: "Review auth diff", status: "in_progress" },
-    { id: "2", title: "Run test suite", status: "pending" },
-  ] });
-  console.log(markdown);
+  plan.updateSteps({
+    steps: [
+      { id: "1", title: "Review auth diff", status: "in_progress" },
+      { id: "2", title: "Run test suite", status: "pending" },
+    ],
+  });
+  console.log(plan.toMarkdown({}).markdown);
 
-  const result = await coordinator.runAsync("Plan a security review for src/auth.ts.");
-  console.log(result.content);
+  const response = await client.agentRunAsync(
+    {
+      agent_name: "lead",
+      model: { name: "gpt-4o-mini" },
+      system_prompt: "Maintain a plan and delegate code reviews.",
+      user_prompt: "Plan a security review for src/auth.py.",
+      tools: plan.agentTools({}).tools as ToolDescriptor[],
+      subagents: [
+        {
+          name: "reviewer",
+          description: "Review proposed edits for edge cases.",
+          instructions: "Check proposed edits for edge cases.",
+          max_turns: 4,
+        },
+      ],
+    },
+    noHandlers,
+  );
+  console.log(response.content);
 } finally {
   plan.close();
   client.close();
@@ -112,25 +133,73 @@ try {
 <TabItem value="rust" label="Rust">
 
 ```rust
-use ish_harness::engine::plan::PlanState;
-use ish_harness::engine::subagents::prepare_task_prompt;
+use ish_harness::{
+    AgentHandlers, AgentRunRequest, AgentRunRequestSubagentsItem, ClientOptions, IshClient, ModelConfig, Plan,
+    PlanAgentToolsRequest, PlanCreateRequest, PlanMarkdownRequest, PlanUpdateRequest, PlanUpdateRequestStepsItem,
+    ToolDescriptor,
+};
 
-fn main() {
-    let plan = PlanState::new();
-    plan.update_steps(vec![
-        ("1".into(), "Review auth diff".into(), "in_progress".into(), None),
-        ("2".into(), "Run test suite".into(), "pending".into(), None),
-    ]);
-    println!("{}", plan.to_markdown());
+fn step(id: &str, title: &str, status: &str) -> PlanUpdateRequestStepsItem {
+    PlanUpdateRequestStepsItem {
+        id: Some(id.into()),
+        title: Some(title.into()),
+        status: Some(status.into()),
+        ..Default::default()
+    }
+}
 
-    let source_data = vec![("auth_rs".into(), "fn verify_token() -> bool { true }".into())];
-    let task_payload = prepare_task_prompt(
-        "Review auth_rs for token validation bugs",
-        &source_data,
-        true,
-        "Inspect security edge cases.",
-    );
-    println!("Delegation payload: {task_payload}");
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let client = IshClient::open_async(ClientOptions::default()).await?;
+    let plan = Plan::create_async(&client, PlanCreateRequest::default()).await?;
+    plan.update_steps_async(PlanUpdateRequest {
+        steps: Some(vec![
+            step("1", "Review auth diff", "in_progress"),
+            step("2", "Run test suite", "pending"),
+        ]),
+        ..Default::default()
+    })
+    .await?;
+    println!("{}", plan.to_markdown_async(PlanMarkdownRequest::default()).await?.markdown);
+
+    let plan_tools = plan.agent_tools_async(PlanAgentToolsRequest::default()).await?.tools;
+    let tools = plan_tools
+        .into_iter()
+        .map(|tool| ToolDescriptor {
+            name: Some(tool.name),
+            operation: Some(tool.operation),
+            description: tool.description,
+            parameters: Some(tool.parameters),
+            base_payload: Some(tool.base_payload),
+            result_text_field: tool.result_text_field,
+            ..Default::default()
+        })
+        .collect();
+    let response = client
+        .agent_run_async(
+            AgentRunRequest {
+                agent_name: Some("lead".into()),
+                model: Some(ModelConfig { name: Some("gpt-4o-mini".into()), ..Default::default() }),
+                system_prompt: Some("Maintain a plan and delegate code reviews.".into()),
+                user_prompt: Some("Plan a security review for src/auth.py.".into()),
+                tools: Some(tools),
+                subagents: Some(vec![AgentRunRequestSubagentsItem {
+                    name: Some("reviewer".into()),
+                    description: Some("Review proposed edits for edge cases.".into()),
+                    instructions: Some("Check proposed edits for edge cases.".into()),
+                    max_turns: Some(4),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            },
+            AgentHandlers::default(),
+            None,
+        )
+        .await?;
+    println!("{}", response.content);
+    plan.close_async().await?;
+    client.close_async().await?;
+    Ok(())
 }
 ```
 
@@ -148,48 +217,62 @@ import (
 )
 
 func main() {
-	c, err := ish.NewClient("")
+	client, err := ish.OpenIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
-	defer c.Close()
+	defer client.Close()
 
-	plan, err := ish.NewPlan(c)
+	plan, err := ish.CreatePlan(client, ish.PlanCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
 	defer plan.Close()
-
-	updated, _ := plan.UpdateSteps(ish.PlanUpdateRequest{Steps: []ish.PlanUpdateRequestStepsItem{
+	if _, err := plan.UpdateSteps(ish.PlanUpdateRequest{Steps: []ish.PlanUpdateRequestStepsItem{
 		{Id: new("1"), Title: new("Review auth diff"), Status: new("in_progress")},
 		{Id: new("2"), Title: new("Run test suite"), Status: new("pending")},
-	}})
-	fmt.Println(updated)
-
-	// update_plan descriptor, already bound to this plan's handle.
-	planTools, _ := plan.AgentTools()
-	tools, _ := ish.ToolFromDescriptors(planTools)
-
-	reviewer, err := ish.NewSubagentDefinition("reviewer", map[string]any{
-		"description":  "Review proposed edits for edge cases.",
-		"instructions": "Inspect diffs carefully and list bugs.",
-		"max_turns":    4,
-	})
+	}}); err != nil {
+		panic(err)
+	}
+	markdown, err := plan.ToMarkdown(ish.PlanMarkdownRequest{})
 	if err != nil {
 		panic(err)
 	}
+	fmt.Println(markdown.Markdown)
 
-	res, err := c.Run(context.Background(), ish.AgentRequest{
-		Model:        ish.ModelConfigFromName("gpt-4o-mini"),
-		Instructions: new("Maintain a plan and delegate code reviews."),
-		UserPrompt:   new("Plan a security review for auth.go."),
+	planTools, err := plan.AgentTools(ish.PlanAgentToolsRequest{})
+	if err != nil {
+		panic(err)
+	}
+	var tools []ish.ToolDescriptor
+	for _, tool := range planTools.Tools {
+		tools = append(tools, ish.ToolDescriptor{
+			Name:            &tool.Name,
+			Operation:       &tool.Operation,
+			Description:     tool.Description,
+			Parameters:      tool.Parameters,
+			BasePayload:     tool.BasePayload,
+			ResultTextField: tool.ResultTextField,
+		})
+	}
+
+	response, err := client.AgentRun(context.Background(), ish.AgentRunRequest{
+		AgentName:    new("lead"),
+		Model:        &ish.ModelConfig{Name: new("gpt-4o-mini")},
+		SystemPrompt: new("Maintain a plan and delegate code reviews."),
+		UserPrompt:   new("Plan a security review for src/auth.py."),
 		Tools:        tools,
-		Subagents:    []any{reviewer},
-	})
+		Subagents: []ish.AgentRunRequestSubagentsItem{{
+			Name:         new("reviewer"),
+			Description:  new("Review proposed edits for edge cases."),
+			Instructions: new("Check proposed edits for edge cases."),
+			MaxTurns:     new(int64(4)),
+		}},
+	}, ish.AgentHandlers{})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println(res.Content)
+	fmt.Println(response.Content)
 }
 ```
 
@@ -197,81 +280,115 @@ func main() {
 <TabItem value="csharp" label="C#">
 
 ```csharp
-using System;
 using Ish.Harness;
 
-using var client = new IshClient();
-using var plan = new Plan(client);
-
-var updated = plan.UpdateSteps(new PlanUpdateRequest
+using var client = IshClient.Open(new ClientOptions());
+using var plan = Plan.Create(client, new PlanCreateRequest());
+plan.UpdateSteps(new PlanUpdateRequest
 {
     Steps =
     [
-        new() { Id = "1", Title = "Review auth diff", Status = "in_progress" },
-        new() { Id = "2", Title = "Run test suite", Status = "pending" }
-    ]
+        new PlanUpdateRequestStepsItem { Id = "1", Title = "Review auth diff", Status = "in_progress" },
+        new PlanUpdateRequestStepsItem { Id = "2", Title = "Run test suite", Status = "pending" },
+    ],
 });
-Console.WriteLine(updated);
+Console.WriteLine(plan.ToMarkdown(new PlanMarkdownRequest()).Markdown);
 
-var agent = new Agent(client, new AgentRequest
+var tools = plan.AgentTools(new PlanAgentToolsRequest()).Tools
+    .Select(tool => new ToolDescriptor
+    {
+        Name = tool.Name,
+        Operation = tool.Operation,
+        Description = tool.Description,
+        Parameters = tool.Parameters,
+        BasePayload = tool.BasePayload,
+        ResultTextField = tool.ResultTextField,
+    })
+    .ToList();
+
+var response = await client.AgentRunAsync(new AgentRunRequest
 {
-    Model = "gpt-4o-mini",
-    Instructions = "Maintain a plan and delegate code reviews.",
-    Tools = Tool.FromDescriptors(plan.AgentTools()),
+    AgentName = "lead",
+    Model = new ModelConfig { Name = "gpt-4o-mini" },
+    SystemPrompt = "Maintain a plan and delegate code reviews.",
+    UserPrompt = "Plan a security review for src/auth.py.",
+    Tools = tools,
     Subagents =
     [
-        new SubagentDefinition
+        new AgentRunRequestSubagentsItem
         {
             Name = "reviewer",
             Description = "Review proposed edits for edge cases.",
-            Instructions = "Inspect diffs carefully and list bugs.",
-            MaxTurns = 4
-        }
-    ]
-});
-var result = await agent.RunAsync("Plan a security review for Auth.cs.");
-Console.WriteLine(result.GetProperty("content").GetString());
+            Instructions = "Check proposed edits for edge cases.",
+            MaxTurns = 4,
+        },
+    ],
+}, new AgentHandlers());
+Console.WriteLine(response.Content);
 ```
 
 </TabItem>
 <TabItem value="java" label="Java">
 
 ```java
-import com.fasterxml.jackson.databind.JsonNode;
-import com.fasterxml.jackson.databind.ObjectMapper;
-import io.github.ishharness.*;
+import io.github.ishharness.AgentHandlers;
+import io.github.ishharness.AgentRunRequest;
+import io.github.ishharness.AgentRunRequestSubagentsItem;
+import io.github.ishharness.ClientOptions;
+import io.github.ishharness.IshClient;
+import io.github.ishharness.ModelConfig;
+import io.github.ishharness.Plan;
+import io.github.ishharness.PlanAgentToolsRequest;
+import io.github.ishharness.PlanCreateRequest;
+import io.github.ishharness.PlanMarkdownRequest;
+import io.github.ishharness.PlanUpdateRequest;
+import io.github.ishharness.PlanUpdateRequestStepsItem;
+import io.github.ishharness.ToolDescriptor;
 import java.util.List;
 
-public class SubagentsAndPlanExample {
+public class PlanAndSubagents {
   public static void main(String[] args) {
-    try (var client = new IshClient();
-        var plan = new Plan(client)) {
-      var updated =
-          plan.updateSteps(
-              PlanUpdateRequest.builder()
-                  .steps(
+    try (var client = IshClient.open(new ClientOptions());
+        var plan = Plan.create(client, new PlanCreateRequest())) {
+      plan.updateSteps(
+          new PlanUpdateRequest()
+              .withSteps(
+                  List.of(
+                      new PlanUpdateRequestStepsItem().withId("1").withTitle("Review auth diff").withStatus("in_progress"),
+                      new PlanUpdateRequestStepsItem().withId("2").withTitle("Run test suite").withStatus("pending"))));
+      System.out.println(plan.toMarkdown(new PlanMarkdownRequest()).markdown());
+
+      List<ToolDescriptor> tools =
+          plan.agentTools(new PlanAgentToolsRequest()).tools().stream()
+              .map(
+                  tool ->
+                      new ToolDescriptor()
+                          .withName(tool.name())
+                          .withOperation(tool.operation())
+                          .withDescription(tool.description().orElse(null))
+                          .withParameters(tool.parameters())
+                          .withBasePayload(tool.basePayload())
+                          .withResultTextField(tool.resultTextField().orElse(null)))
+              .toList();
+
+      var response =
+          client.agentRun(
+              new AgentRunRequest()
+                  .withAgentName("lead")
+                  .withModel(new ModelConfig().withName("gpt-4o-mini"))
+                  .withSystemPrompt("Maintain a plan and delegate code reviews.")
+                  .withUserPrompt("Plan a security review for src/auth.py.")
+                  .withTools(tools)
+                  .withSubagents(
                       List.of(
-                          PlanUpdateRequestStepsItem.builder()
-                              .id("1").title("Review auth diff").status("in_progress").build(),
-                          PlanUpdateRequestStepsItem.builder()
-                              .id("2").title("Run test suite").status("pending").build()))
-                  .build());
-      System.out.println(updated);
-
-      var reviewer =
-          new IshClient.SubagentDefinition("reviewer")
-              .description("Review proposed edits for edge cases.")
-              .instructions("Inspect diffs carefully and list bugs.")
-              .maxTurns(4);
-      var request =
-          new IshClient.AgentRequest("Plan a security review for Auth.java.")
-              .model("gpt-4o-mini")
-              .instructions("Maintain a plan and delegate code reviews.")
-              .addSubagent(reviewer)
-              .addTools(IshClient.Tool.fromDescriptors(new ObjectMapper().valueToTree(plan.agentTools())));
-
-      JsonNode result = client.runAsync(request).join();
-      System.out.println(result.path("content").asText());
+                          new AgentRunRequestSubagentsItem()
+                              .withName("reviewer")
+                              .withDescription("Review proposed edits for edge cases.")
+                              .withInstructions("Check proposed edits for edge cases.")
+                              .withMaxTurns(4L))),
+              new AgentHandlers(),
+              null);
+      System.out.println(response.content());
     }
   }
 }
