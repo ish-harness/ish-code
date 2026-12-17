@@ -54,7 +54,7 @@ and returns the compacted message list.
 <TabItem value="python" label="Python" default>
 
 ```python
-from ish import ClientOptions, ContextCompactMessagesRequest, ContextCompactMessagesRequestMessagesItem as Message, IshClient
+from ish import ChatMessage as Message, ClientOptions, ContextCompactMessagesRequest, IshClient
 
 client = IshClient.open(ClientOptions())
 history = [
@@ -99,7 +99,7 @@ client.close();
 
 ```rust
 use ish_harness::{
-    ClientOptions, ContextCompactMessagesRequest, ContextCompactMessagesRequestMessagesItem as Message, Error,
+    ClientOptions, ContextCompactMessagesRequest, ChatMessage as Message, Error,
     IshClient,
 };
 
@@ -143,18 +143,18 @@ import (
 	"github.com/ish-harness/ish-harness/sdks/go/ish"
 )
 
-func message(role, content string) ish.ContextCompactMessagesRequestMessagesItem {
-	return ish.ContextCompactMessagesRequestMessagesItem{Role: &role, Content: &content}
+func message(role, content string) ish.ChatMessage {
+	return ish.ChatMessage{Role: &role, Content: &content}
 }
 
 func main() {
-	client, err := ish.OpenIshClient(ish.ClientOptions{})
+	client, err := ish.NewIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
 	defer client.Close()
 
-	history := []ish.ContextCompactMessagesRequestMessagesItem{
+	history := []ish.ChatMessage{
 		message("system", "You are a coding assistant."),
 		message("user", "Inspect module A"),
 		message("assistant", "Module A reviewed."),
@@ -184,9 +184,9 @@ using Ish.Harness;
 
 using var client = IshClient.Open(new ClientOptions());
 
-static ContextCompactMessagesRequestMessagesItem Message(string role, string content) => new() { Role = role, Content = content };
+static ChatMessage Message(string role, string content) => new() { Role = role, Content = content };
 
-var history = new List<ContextCompactMessagesRequestMessagesItem>
+var history = new List<ChatMessage>
 {
     Message("system", "You are a coding assistant."),
     Message("user", "Inspect module A"),
@@ -210,15 +210,15 @@ Console.WriteLine($"Compacted from {history.Count} to {compacted.GetArrayLength(
 <TabItem value="java" label="Java">
 
 ```java
+import io.github.ishharness.ChatMessage;
 import io.github.ishharness.ClientOptions;
 import io.github.ishharness.ContextCompactMessagesRequest;
-import io.github.ishharness.ContextCompactMessagesRequestMessagesItem;
 import io.github.ishharness.IshClient;
 import java.util.List;
 
 public class ReplCompaction {
-  static ContextCompactMessagesRequestMessagesItem message(String role, String content) {
-    return new ContextCompactMessagesRequestMessagesItem().withRole(role).withContent(content);
+  static ChatMessage message(String role, String content) {
+    return new ChatMessage().withRole(role).withContent(content);
   }
 
   public static void main(String[] args) {
