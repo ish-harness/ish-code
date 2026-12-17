@@ -14,8 +14,8 @@ Control Plane.
 ## Build and configure
 
 Build `ish-code` with Rust and Cargo. Its Cargo path dependencies expect an
-`ish-harness` 0.1.6 checkout next to the `ish-code` checkout (each dependency
-names `version = "0.1.6"`). Set a model provider API key before running it:
+`ish-harness` 0.1.7 checkout next to the `ish-code` checkout (each dependency
+names `version = "0.1.7"`). Set a model provider API key before running it:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"

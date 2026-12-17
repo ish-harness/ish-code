@@ -25,7 +25,7 @@ ish-code serve-acp --workspace . --model gpt-4o-mini
 Embed the same Rust-backed ACP session protocol in your own stdio daemon or
 editor bridge:
 
-- `ACPServer` in every SDK, created with `ACPServer.create(client, request)` (`CreateACPServer` in Go).
+- `ACPServer` in every SDK, created with `ACPServer.create(client, request)` (`ACPServer{}.Create` in Go).
 - Each line read from stdin is one JSON-RPC message; `serve_rpc` answers it with one reply to write as one line.
 - Rust answers the protocol itself. For a `session/prompt` turn it calls the `agent_prompt` handler you pass,
   with the prompt and session id, and sends the string you return back as the turn's response. A handler that
@@ -106,7 +106,7 @@ try {
 ```rust
 use ish_harness::{
     AcpCreateRequest, AcpServeRpcRequest, ACPServer, AgentHandlers, AgentRunRequest, ClientOptions, Error, IshClient,
-    Json, ModelConfig, ToolHandler,
+    ModelConfig, ToolHandler,
 };
 use std::collections::BTreeMap;
 use std::io::BufRead;
@@ -128,7 +128,7 @@ fn main() -> Result<(), Error> {
             AgentHandlers::default(),
             None,
         )?;
-        Ok(Json::String(response.content))
+        Ok(serde_json::Value::String(response.content.unwrap_or_default()))
     });
 
     for line in std::io::stdin().lock().lines() {
@@ -142,7 +142,7 @@ fn main() -> Result<(), Error> {
             handlers,
             None,
         )?;
-        println!("{}", reply.response);
+        println!("{}", reply.response.unwrap_or_default());
     }
     server.close()?;
     client.close()
@@ -157,7 +157,6 @@ package main
 
 import (
 	"bufio"
-	"context"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -167,26 +166,26 @@ import (
 )
 
 func main() {
-	client, err := ish.OpenIshClient(ish.ClientOptions{})
+	client, err := ish.NewIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
 	defer client.Close()
 
-	server, err := ish.CreateACPServer(client, ish.AcpCreateRequest{})
+	server, err := ish.ACPServer{}.Create(client, ish.AcpCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
 	defer server.Close()
 
 	// Rust hands over the prompt of each ACP `session/prompt` turn; the answer is the turn's text.
-	agentPrompt := ish.BlockingToolHandler(func(ctx context.Context, _ string, arguments any) (any, error) {
+	agentPrompt := ish.ToolHandler{}.Blocking(func(_ string, arguments any, cancellation *ish.Cancellation) (any, error) {
 		prompt, _ := arguments.(map[string]any)["prompt"].(string)
-		response, err := client.AgentRun(ctx, ish.AgentRunRequest{
+		response, err := client.AgentRun(ish.AgentRunRequest{
 			AgentName:  new("ide_agent"),
 			Model:      &ish.ModelConfig{Name: new("gpt-4o-mini")},
 			UserPrompt: &prompt,
-		}, ish.AgentHandlers{})
+		}, ish.AgentHandlers{}, cancellation)
 		if err != nil {
 			return nil, err
 		}
@@ -200,8 +199,8 @@ func main() {
 		if line == "" {
 			continue
 		}
-		reply, err := server.ServeRpc(context.Background(), ish.AcpServeRpcRequest{Request: &line},
-			map[string]ish.ToolHandler{"agent_prompt": agentPrompt})
+		reply, err := server.ServeRpc(ish.AcpServeRpcRequest{Request: &line},
+			map[string]ish.ToolHandler{"agent_prompt": agentPrompt}, nil)
 		if err != nil {
 			panic(err)
 		}
@@ -240,7 +239,7 @@ while ((line = Console.ReadLine()) is not null)
     var reply = await server.ServeRpcAsync(
         new AcpServeRpcRequest { Request = line.Trim() },
         new Dictionary<string, ToolHandler> { ["agent_prompt"] = agentPrompt });
-    Console.WriteLine(reply.Response.GetRawText());
+    Console.WriteLine(reply.Response?.GetRawText());
 }
 ```
 
@@ -281,7 +280,7 @@ public class IdeServer {
                             .withUserPrompt(arguments.get("prompt").asText()),
                         new AgentHandlers(),
                         cancel);
-                return mapper.valueToTree(response.content());
+                return mapper.valueToTree(response.getContent());
               });
 
       String line;
@@ -292,7 +291,7 @@ public class IdeServer {
         var reply =
             server.serveRpc(
                 new AcpServeRpcRequest().withRequest(line.trim()), Map.of("agent_prompt", agentPrompt), null);
-        System.out.println(reply.response());
+        System.out.println(reply.getResponse());
       }
     }
   }

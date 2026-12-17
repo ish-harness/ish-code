@@ -161,12 +161,12 @@ fn main() -> Result<(), Error> {
         path: Some(".env".into()),
         ..Default::default()
     })?;
-    println!("Read .env allowed: {}", decision.allowed);
+    println!("Read .env allowed: {}", decision.allowed.unwrap_or_default());
     let masked = masker.mask(SecurityMaskerMaskRequest {
         text: Some("Authorization: Bearer ghp_example_token".into()),
         ..Default::default()
     })?;
-    println!("Masked: {}", masked.text);
+    println!("Masked: {}", masked.text.unwrap_or_default());
 
     masker.close()?;
     permissions.close()?;
@@ -187,13 +187,13 @@ import (
 )
 
 func main() {
-	client, err := ish.OpenIshClient(ish.ClientOptions{})
+	client, err := ish.NewIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
 	defer client.Close()
 
-	permissions, err := ish.CreatePermissionsManager(client, ish.PermissionsCreateRequest{
+	permissions, err := ish.PermissionsManager{}.Create(client, ish.PermissionsCreateRequest{
 		Rules: []ish.PermissionRule{{
 			Paths:      []string{".env*", "secrets/**"},
 			Operations: []string{"read", "write"},
@@ -206,7 +206,7 @@ func main() {
 	}
 	defer permissions.Close()
 
-	masker, err := ish.CreateSecretMasker(client, ish.SecurityMaskerCreateRequest{})
+	masker, err := ish.SecretMasker{}.Create(client, ish.SecurityMaskerCreateRequest{})
 	if err != nil {
 		panic(err)
 	}
@@ -222,12 +222,12 @@ func main() {
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("Read .env allowed:", decision.Allowed)
+	fmt.Println("Read .env allowed:", *decision.Allowed)
 	masked, err := masker.Mask(ish.SecurityMaskerMaskRequest{Text: new("Authorization: Bearer ghp_example_token")})
 	if err != nil {
 		panic(err)
 	}
-	fmt.Println("Masked:", masked.Text)
+	fmt.Println("Masked:", *masked.Text)
 }
 ```
 
@@ -285,10 +285,10 @@ public class SafetyControls {
       masker.register(new SecurityMaskerRegisterRequest().withSecret("ghp_example_token").withProvenance("env"));
 
       var decision = permissions.explain(new PermissionsCheckRequest().withOperation("read").withPath(".env"));
-      System.out.println("Read .env allowed: " + decision.allowed());
+      System.out.println("Read .env allowed: " + decision.getAllowed());
       System.out.println(
           "Masked: "
-              + masker.mask(new SecurityMaskerMaskRequest().withText("Authorization: Bearer ghp_example_token")).text());
+              + masker.mask(new SecurityMaskerMaskRequest().withText("Authorization: Bearer ghp_example_token")).getText());
     }
   }
 }

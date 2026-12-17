@@ -75,8 +75,8 @@ import json
 import time
 
 from ish import (
-    AgentHandlers, AgentRunRequest, AgentRunRequestCostRateProvenance, ClientOptions, IshClient, ModelConfig,
-    Sandbox, SandboxCreateRequest, SandboxToolsRequest, ToolDescriptor,
+    AgentHandlers, AgentRunRequest, ClientOptions, CostRateProvenance, IshClient, ModelConfig, Sandbox,
+    SandboxCreateRequest, SandboxToolsRequest,
 )
 
 
@@ -91,13 +91,13 @@ async def main() -> None:
                 model=ModelConfig(name="gpt-4o-mini"),
                 system_prompt="Inspect the repo and respond concisely.",
                 user_prompt="Summarize repository status and open TODOs.",
-                tools=[ToolDescriptor(**tool) for tool in tools if tool["read_only"]],
+                tools=[tool for tool in tools or [] if tool.read_only],
                 max_turns=6,
                 # A cost budget needs prices plus their provenance; stale prices are rejected.
                 max_cost_usd=0.50,
                 prompt_cost_per_million_tokens=0.15,
                 completion_cost_per_million_tokens=0.60,
-                cost_rate_provenance=AgentRunRequestCostRateProvenance(
+                cost_rate_provenance=CostRateProvenance(
                     source="openai-pricing", revision="2026-12", expires_at_unix=time.time() + 86400,
                 ),
             ),
@@ -114,14 +114,14 @@ asyncio.run(main())
 <TabItem value="typescript" label="TypeScript">
 
 ```typescript
-import { IshClient, Sandbox, type ToolDescriptor } from "ish-harness";
+import { IshClient, Sandbox } from "ish-harness";
 
 const noHandlers = { tools: [], workflows: [], hostSubagents: [], hostPersistence: {} };
 const client = IshClient.open({});
 // Read-only repository tools: the sandbox's tools that never mutate the workspace.
 const sandbox = Sandbox.create(client, { root_dir: "." });
 try {
-  const tools = sandbox.agentTools({}).tools.filter((tool) => tool.read_only) as ToolDescriptor[];
+  const tools = (sandbox.agentTools({}).tools ?? []).filter((tool) => tool.read_only);
   const response = await client.agentRunAsync(
     {
       agent_name: "ci_runner",
@@ -152,10 +152,10 @@ try {
 
 ```rust
 use ish_harness::{
-    AgentHandlers, AgentRunRequest, AgentRunRequestCostRateProvenance, ClientOptions, IshClient, ModelConfig,
+    AgentHandlers, AgentRunRequest, CostRateProvenance, ClientOptions, IshClient, ModelConfig,
     Sandbox, SandboxCreateRequest, SandboxToolsRequest, ToolDescriptor,
 };
-use serde_json::{from_value, json, to_value};
+use serde_json::json;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 #[tokio::main]
@@ -167,12 +167,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         SandboxCreateRequest { root_dir: Some(".".into()), ..Default::default() },
     )
     .await?;
-    let tools = sandbox.agent_tools_async(SandboxToolsRequest::default()).await?.tools;
-    let tools = tools
+    let tools: Vec<ToolDescriptor> = sandbox
+        .agent_tools_async(SandboxToolsRequest::default())
+        .await?
+        .tools
+        .unwrap_or_default()
         .into_iter()
-        .filter(|tool| tool.get("read_only") == Some(&json!(true)))
-        .map(|tool| from_value::<ToolDescriptor>(to_value(tool)?))
-        .collect::<Result<Vec<_>, _>>()?;
+        .filter(|tool| tool.read_only == Some(true))
+        .collect();
 
     let expires = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs_f64() + 86_400.0;
     let response = client
@@ -185,13 +187,13 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 tools: Some(tools),
                 max_turns: Some(6),
                 // A cost budget needs prices plus their provenance; stale prices are rejected.
-                max_cost_usd: Some(0.50.into()),
-                prompt_cost_per_million_tokens: Some(0.15.into()),
-                completion_cost_per_million_tokens: Some(0.60.into()),
-                cost_rate_provenance: Some(AgentRunRequestCostRateProvenance {
+                max_cost_usd: Some(0.50),
+                prompt_cost_per_million_tokens: Some(0.15),
+                completion_cost_per_million_tokens: Some(0.60),
+                cost_rate_provenance: Some(CostRateProvenance {
                     source: Some("openai-pricing".into()),
                     revision: Some("2026-12".into()),
-                    expires_at_unix: Some(expires.into()),
+                    expires_at_unix: Some(expires),
                     ..Default::default()
                 }),
                 ..Default::default()
@@ -200,7 +202,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             None,
         )
         .await?;
-    println!("{}", json!({ "content": response.content }));
+    println!("{}", json!({ "content": response.content.unwrap_or_default() }));
     sandbox.close_async().await?;
     client.close_async().await?;
     Ok(())
@@ -214,7 +216,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 package main
 
 import (
-	"context"
 	"encoding/json"
 	"fmt"
 	"time"
@@ -223,14 +224,14 @@ import (
 )
 
 func main() {
-	client, err := ish.OpenIshClient(ish.ClientOptions{})
+	client, err := ish.NewIshClient(ish.ClientOptions{})
 	if err != nil {
 		panic(err)
 	}
 	defer client.Close()
 
 	// Read-only repository tools: the sandbox's tools that never mutate the workspace.
-	sandbox, err := ish.CreateSandbox(client, ish.SandboxCreateRequest{RootDir: new(".")})
+	sandbox, err := ish.Sandbox{}.Create(client, ish.SandboxCreateRequest{RootDir: new(".")})
 	if err != nil {
 		panic(err)
 	}
@@ -241,18 +242,12 @@ func main() {
 	}
 	var tools []ish.ToolDescriptor
 	for _, tool := range sandboxTools.Tools {
-		if readOnly, _ := tool["read_only"].(bool); !readOnly {
-			continue
+		if tool.ReadOnly != nil && *tool.ReadOnly {
+			tools = append(tools, tool)
 		}
-		encoded, _ := json.Marshal(tool)
-		var descriptor ish.ToolDescriptor
-		if err := json.Unmarshal(encoded, &descriptor); err != nil {
-			panic(err)
-		}
-		tools = append(tools, descriptor)
 	}
 
-	res, err := client.AgentRun(context.Background(), ish.AgentRunRequest{
+	res, err := client.AgentRun(ish.AgentRunRequest{
 		AgentName:    new("ci_runner"),
 		Model:        &ish.ModelConfig{Name: new("gpt-4o-mini")},
 		SystemPrompt: new("Inspect the repo and respond concisely."),
@@ -263,16 +258,16 @@ func main() {
 		MaxCostUsd:                     new(0.50),
 		PromptCostPerMillionTokens:     new(0.15),
 		CompletionCostPerMillionTokens: new(0.60),
-		CostRateProvenance: &ish.AgentRunRequestCostRateProvenance{
+		CostRateProvenance: &ish.CostRateProvenance{
 			Source:        new("openai-pricing"),
 			Revision:      new("2026-12"),
 			ExpiresAtUnix: new(float64(time.Now().Add(24 * time.Hour).Unix())),
 		},
-	}, ish.AgentHandlers{})
+	}, ish.AgentHandlers{}, nil)
 	if err != nil {
 		panic(err)
 	}
-	encoded, _ := json.Marshal(map[string]string{"content": res.Content})
+	encoded, _ := json.Marshal(map[string]*string{"content": res.Content})
 	fmt.Println(string(encoded))
 }
 ```
@@ -288,9 +283,8 @@ using var client = IshClient.Open(new ClientOptions());
 
 // Read-only repository tools: the sandbox's tools that never mutate the workspace.
 using var sandbox = Sandbox.Create(client, new SandboxCreateRequest { RootDir = "." });
-var tools = sandbox.AgentTools(new SandboxToolsRequest()).Tools
-    .Where(tool => tool.TryGetValue("read_only", out var readOnly) && readOnly.ValueKind == JsonValueKind.True)
-    .Select(tool => JsonSerializer.SerializeToElement(tool).Deserialize<ToolDescriptor>()!)
+var tools = (sandbox.AgentTools(new SandboxToolsRequest()).Tools ?? [])
+    .Where(tool => tool.ReadOnly == true)
     .ToList();
 
 var response = await client.AgentRunAsync(new AgentRunRequest
@@ -305,7 +299,7 @@ var response = await client.AgentRunAsync(new AgentRunRequest
     MaxCostUsd = 0.50,
     PromptCostPerMillionTokens = 0.15,
     CompletionCostPerMillionTokens = 0.60,
-    CostRateProvenance = new AgentRunRequestCostRateProvenance
+    CostRateProvenance = new CostRateProvenance
     {
         Source = "openai-pricing",
         Revision = "2026-12",
@@ -319,12 +313,10 @@ Console.WriteLine(JsonSerializer.Serialize(new { content = response.Content }));
 <TabItem value="java" label="Java">
 
 ```java
-import com.fasterxml.jackson.core.type.TypeReference;
-import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.github.ishharness.AgentHandlers;
 import io.github.ishharness.AgentRunRequest;
-import io.github.ishharness.AgentRunRequestCostRateProvenance;
+import io.github.ishharness.CostRateProvenance;
 import io.github.ishharness.ClientOptions;
 import io.github.ishharness.IshClient;
 import io.github.ishharness.ModelConfig;
@@ -335,7 +327,6 @@ import io.github.ishharness.ToolDescriptor;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.List;
-import java.util.Map;
 
 public class HeadlessCi {
   public static void main(String[] args) {
@@ -344,21 +335,8 @@ public class HeadlessCi {
         // Read-only repository tools: the sandbox's tools that never mutate the workspace.
         var sandbox = Sandbox.create(client, new SandboxCreateRequest().withRootDir("."))) {
       List<ToolDescriptor> tools =
-          sandbox.agentTools(new SandboxToolsRequest()).tools().stream()
-              .filter(tool -> tool.get("read_only").asBoolean())
-              .map(
-                  tool ->
-                      new ToolDescriptor()
-                          .withName(tool.get("name").asText())
-                          .withOperation(tool.get("operation").asText())
-                          .withDescription(tool.get("description").asText())
-                          .withParameters(
-                              mapper.convertValue(
-                                  tool.get("parameters"), new TypeReference<Map<String, JsonNode>>() {}))
-                          .withBasePayload(
-                              mapper.convertValue(
-                                  tool.get("base_payload"), new TypeReference<Map<String, JsonNode>>() {}))
-                          .withResultTextField(tool.get("result_text_field").asText()))
+          sandbox.agentTools(new SandboxToolsRequest()).getTools().stream()
+              .filter(tool -> Boolean.TRUE.equals(tool.getReadOnly()))
               .toList();
 
       var request =
@@ -374,13 +352,13 @@ public class HeadlessCi {
               .withPromptCostPerMillionTokens(0.15)
               .withCompletionCostPerMillionTokens(0.60)
               .withCostRateProvenance(
-                  new AgentRunRequestCostRateProvenance()
+                  new CostRateProvenance()
                       .withSource("openai-pricing")
                       .withRevision("2026-12")
                       .withExpiresAtUnix((double) Instant.now().plus(Duration.ofDays(1)).getEpochSecond()));
 
       var response = client.agentRunAsync(request, new AgentHandlers(), null).join();
-      System.out.println(mapper.createObjectNode().put("content", response.content()));
+      System.out.println(mapper.createObjectNode().put("content", response.getContent()));
     }
   }
 }
