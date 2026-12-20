@@ -14,8 +14,8 @@ Control Plane.
 ## Build and configure
 
 Build `ish-code` with Rust and Cargo. Its Cargo path dependencies expect an
-`ish-harness` 0.1.8 checkout next to the `ish-code` checkout (each dependency
-names `version = "0.1.8"`). Set a model provider API key before running it:
+`ish-harness` 0.2.0 checkout next to the `ish-code` checkout (each dependency
+names `version = "0.2.0"`). Set a model provider API key before running it:
 
 ```bash
 export OPENAI_API_KEY="your-api-key"
@@ -53,9 +53,9 @@ general-purpose:
 
 - Compose an agent with a sandbox, `AGENTS.md` memory, a skill catalog, a
   context store and a plan for an application-specific workflow.
-- Every SDK names these `Sandbox`, `AgentsMdMemory`, `SkillCatalog`,
-  `ContextStore` and `Plan`, and creates each from an explicit `IshClient`
-  with `create(client, request)`.
+- Every SDK names these `Sandbox`, `AgentsMd`, `Skills`, `Context` and
+  `Plan`, builds each as a plain value with no client to open, and passes them
+  to `Agent` as members.
 - The SDKs have no `CodingClient`, coding-agent factory or coding-specific ABI
   operations.
 
