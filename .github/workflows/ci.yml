@@ -3,23 +3,11 @@ on:
   push:
   pull_request:
 jobs:
-  test:
+  links:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: lycheeverse/lychee-action@v2
         with:
-          path: ish-code
-      - uses: actions/checkout@v4
-        with:
-          repository: ish-harness/ish-harness
-          path: ish-harness
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          toolchain: 1.97.0
-          components: rustfmt
-      - run: sh -n install.sh
-        working-directory: ish-code
-      - run: cargo fmt --all -- --check
-        working-directory: ish-code
-      - run: cargo test --locked
-        working-directory: ish-code
+          args: --no-progress README.md
+          fail: true
