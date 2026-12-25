@@ -14,13 +14,18 @@ ish --version
 ish code --help
 ```
 
-Alternatively, download the matching Linux tarball and checksum from the
+Alternatively, download the archive and checksum for your platform from the
 [ish-harness releases](https://github.com/ish-harness/ish-harness/releases).
-Verify the checksum, extract the archive and place its `ish` binary on your PATH.
+Linux and macOS use tar.gz archives; Windows uses ZIP. Verify the checksum, extract
+the archive and place its `ish` or `ish.exe` binary on your PATH.
 
 ## Use
 
-Set your provider's API key in its environment variable, then open an interactive session:
+Use `ish code login` to store a provider key, or set the provider's API key environment
+variable. `ish code status` reports the key source and `ish code logout` removes the
+stored key. Flags and environment variables take precedence over stored keys.
+
+Open an interactive session:
 
 ```sh
 ish code
@@ -38,6 +43,8 @@ Use `ish code serve-acp` for an ACP client on standard input and output, or
 `ish code serve-mcp` for the MCP server. Keep protocol output separate from logs.
 
 The interactive session supports commands such as `/status`, `/compact` and `/undo`.
+Use `ish code --resume ID` to load a stored session. Use `--mode plan` to start
+an interactive session that asks for plan approval before making changes.
 Project settings require folder trust before their full rules and hooks are used.
 
 ## Sandboxes
