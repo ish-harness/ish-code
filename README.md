@@ -25,6 +25,10 @@ Use `ish code login` to store a provider key, or set the provider's API key envi
 variable. `ish code status` reports the key source and `ish code logout` removes the
 stored key. Flags and environment variables take precedence over stored keys.
 
+The key is stored in the macOS Keychain or the Windows Credential Manager, and on Linux in a
+file that only its owner can read. Signing in is a CLI operation (ACP clients can start it as
+their terminal sign-in method); the SDKs and the HTTP server have no sign-in operation.
+
 Open an interactive session:
 
 ```sh
@@ -43,6 +47,8 @@ Use `ish code serve-acp` for an ACP client on standard input and output, or
 `ish code serve-mcp` for the MCP server. Keep protocol output separate from logs.
 
 The interactive session supports commands such as `/status`, `/compact` and `/undo`.
+`/model <name>` switches to another model given with `--models`, `ISH_MODELS` or a settings
+file, from the next turn on.
 Use `ish code --resume ID` to load a stored session. Use `--mode plan` to start
 an interactive session that asks for plan approval before making changes.
 Project settings require folder trust before their full rules and hooks are used.
