@@ -43,6 +43,10 @@ ish code run --task-file - --workspace . --output-format json < task.md
 ish code settings --format json
 ```
 
+`ish code run` exits with 0 when the run finished (any stop reason, which the JSON result names), 1
+when it failed for another reason, 2 for a bad configuration or usage, 3 for a provider failure, 4
+when the request cannot fit the model's context window and 130 when it was interrupted.
+
 Use `ish code serve-acp` for an ACP client on standard input and output, or
 `ish code serve-mcp` for the MCP server. Keep protocol output separate from logs.
 
@@ -51,11 +55,14 @@ The interactive session supports commands such as `/status`, `/compact` and `/un
 file, from the next turn on.
 Use `ish code --resume ID` to load a stored session. Use `--mode plan` to start
 an interactive session that asks for plan approval before making changes.
-Project settings require folder trust before their full rules and hooks are used.
+Project settings require folder trust before their full rules and hooks are used; `ish code trust`
+shows what a folder asks for and asks you.
 
 ## Sandboxes
 
-Local workspace confinement is available on supported Linux and macOS hosts. For a local
+Local workspace confinement is available on supported Linux and macOS hosts. `--sandbox` takes
+`off`, `workspace`, `workspace_network`, `container` or `container_network`. The interactive session,
+`serve-acp` and `serve-mcp` default to `workspace`; `run` and `eval` default to `off`. For a local
 container, install Docker or Podman and select an image with a POSIX shell:
 
 ```sh
