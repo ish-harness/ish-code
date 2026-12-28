@@ -58,6 +58,20 @@ an interactive session that asks for plan approval before making changes.
 Project settings require folder trust before their full rules and hooks are used; `ish code trust`
 shows what a folder asks for and asks you.
 
+## Coming from ish-code 0.2.0
+
+The separate `ish-code` 0.2.0 binary is now `ish code`. What differs:
+
+- Subagents and planning are off unless you ask for them (`--subagents`, `--planner`).
+- There is no turn limit unless you give `--max-turns` (it was 25).
+- `run` does not expand `@path` mentions.
+- `--output-format json` prints one line with the run's result, not the whole `AgentResult`.
+- `--mode` no longer takes `allow` or `safe`; the modes are `auto`, `ask`, `readonly` and `plan`. A headless run refuses
+  `ask`, and `plan` is for interactive sessions.
+- An Azure AI key is read from `AZURE_AI_KEY`. `AZURE_AI_API_KEY` is not read: rename it.
+- The interactive session, `serve-acp` and `serve-mcp` run shell commands in the workspace sandbox by default, without
+  network, where the system has one (see below).
+
 ## Sandboxes
 
 Local workspace confinement is available on supported Linux and macOS hosts. `--sandbox` takes
