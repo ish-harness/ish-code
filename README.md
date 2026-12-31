@@ -58,6 +58,9 @@ an interactive session that asks for plan approval before making changes.
 Project settings require folder trust before their full rules and hooks are used; `ish code trust`
 shows what a folder asks for and asks you.
 
+On Windows no command line is read into permission rules, so a command `allow` rule never applies there: in `ask` mode
+each command is asked about. `reject` and `ask` rules still hold.
+
 ## Coming from ish-code 0.2.0
 
 The separate `ish-code` 0.2.0 binary is now `ish code`. What differs:
