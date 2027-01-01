@@ -1,123 +1,92 @@
-# ISH Code (`ish-code`)
+# ish-code
 
-ISH Code is the standalone Rust coding-agent CLI for **ISH (Isolated State
-Harness)**. It uses the general agent runtime from the
-[`ish-harness` repository](https://github.com/ish-harness/ish-harness), while keeping
-workspace discovery, coding tools, terminal approvals, and IDE stdio entry
-points out of the six general-purpose SDKs.
-
-For CLI installation and usage documentation, see the [ISH Code guide](https://ish-harness.github.io/docs/ish-code).
+The coding CLI lives in the [ish-harness repository](https://github.com/ish-harness/ish-harness)
+as the `ish code` subcommand of the `ish` binary. This repository is reserved for the future
+coding UI, which will use ACP and session events.
 
 ## Install
 
-The installer builds the CLI from the public `ish-code` and `ish-harness`
-source repositories:
-
-- Runs on macOS or Linux and needs Git and Rust 1.97 or newer.
-- Installs to `~/.local/bin` without `sudo` and leaves shell startup files alone.
+For 0.2.1, install the CLI from Cargo:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/ish-harness/ish-code/main/install.sh | sh
-export PATH="$HOME/.local/bin:$PATH"
-ish-code --help
+cargo install ish-cli --version 0.2.1
+ish --version
+ish code --help
 ```
 
-| Variable | Effect |
-| --- | --- |
-| `ISH_CODE_INSTALL_DIR` | Install directory (default `~/.local/bin`) |
-| `ISH_CODE_REF` | `ish-code` branch or tag to build (default `main`) |
-| `ISH_HARNESS_REF` | `ish-harness` branch or tag to build (default `main`) |
+Alternatively, download the archive and checksum for your platform from the
+[ish-harness releases](https://github.com/ish-harness/ish-harness/releases).
+Linux and macOS use tar.gz archives; Windows uses ZIP. Verify the checksum, extract
+the archive and place its `ish` or `ish.exe` binary on your PATH.
 
-## Build from source
+## Use
 
-`ish-code` uses path dependencies into `ish-harness`, so clone both
-repositories side by side:
+Use `ish code login` to store a provider key, or set the provider's API key environment
+variable. `ish code status` reports the key source and `ish code logout` removes the
+stored key. Flags and environment variables take precedence over stored keys.
+
+The key is stored in the macOS Keychain or the Windows Credential Manager, and on Linux in a
+file that only its owner can read. Signing in is a CLI operation (ACP clients can start it as
+their terminal sign-in method); the SDKs and the HTTP server have no sign-in operation.
+
+Open an interactive session:
 
 ```sh
-git clone https://github.com/ish-harness/ish-harness.git
-git clone https://github.com/ish-harness/ish-code.git
-cd ish-code
-cargo build --release --locked
-export OPENAI_API_KEY=...
-./target/release/ish-code code --workspace . --mode ask
-./target/release/ish-code run "Summarize this workspace" --workspace . --model gpt-4o-mini --mode readonly
-./target/release/ish-code run --task-file ./task.md --workspace . --model gpt-4o-mini --mode auto --output-format json
-cat ./task.md | ./target/release/ish-code run --task-file - --workspace . --model gpt-4o-mini --output-format json
+ish code
 ```
 
-## Commands
-
-| Command | Use |
-| --- | --- |
-| `code` | Interactive workspace session |
-| `run` | Headless task run for shells, CI and benchmarks |
-| `eval` | Run a JSONL task set |
-| `serve-acp` | ACP JSON-RPC over stdio |
-| `serve-mcp` | MCP stdio server |
-
-Interactive commands: `/help`, `/status`, `/clear`, `/compact`, `/undo`,
-`/model`, `/context`, `/skills`, `/plan`, `/history` and `/exit`. `/undo` uses
-Git stash checkpoints: it keeps pre-session work and restores the state from
-before the latest agent turn.
-
-## Headless `run`
-
-`run` builds the Rust coding agent, mounts its workspace tools and runs the
-model/tool loop.
-
-- Pass one inline prompt or `--task-file`; `--task-file -` reads standard input.
-- JSON mode writes the serialized Rust `AgentResult` to stdout.
-- Diagnostics go to stderr, and failures exit nonzero.
-
-### Every `run` option
-
-After installing with `install.sh`, this invocation uses every option `run`
-accepts. Replace the model and paths for your environment:
+Run a task without an interactive prompt:
 
 ```sh
-export OPENAI_API_KEY="..."
-ish-code run \
-  --task-file ./task.md \
-  --workspace ./workspace \
-  --model gpt-4o-mini \
-  --mode auto \
-  --output-format json \
-  --subagents \
-  --planner \
-  --max-turns 25 \
-  --db ./ish-run.sqlite
+ish code run --task-file task.md --workspace .
+ish code run --task-file - --workspace . --output-format json < task.md
+ish code settings --format json
 ```
 
-| Option | Default |
-| --- | --- |
-| `--workspace`, `-w` | current directory |
-| `--model` | `ISH_MODEL`, `OPENAI_MODEL`, `AZURE_AI_MODEL`, then `gpt-4o-mini` |
-| `--mode` | `auto` |
-| `--output-format` | `text` (`json` for machine-readable `AgentResult`) |
-| `--subagents` / `--no-subagents` | on |
-| `--planner` / `--no-planner` | on |
-| `--max-turns` | `25` |
-| `--db` | none; selects the SQLite persistence file |
+`ish code run` exits with 0 when the run finished (any stop reason, which the JSON result names), 1
+when it failed for another reason, 2 for a bad configuration or usage, 3 for a provider failure, 4
+when the request cannot fit the model's context window and 130 when it was interrupted.
 
-### Permission modes
+Use `ish code serve-acp` for an ACP client on standard input and output, or
+`ish code serve-mcp` for the MCP server. Keep protocol output separate from logs.
 
-| Mode | Behaviour |
-| --- | --- |
-| `auto` | Mounts mutation and host-shell tools without a prompt. Use a disposable workspace for untrusted tasks. |
-| `ask` | Interactive terminals show a preview and must confirm writes, deletes and process runs. Headless runs decline them. |
-| `readonly` | Does not mount mutation or process tools. |
+The interactive session supports commands such as `/status`, `/compact` and `/undo`.
+`/model <name>` switches to another model given with `--models`, `ISH_MODELS` or a settings
+file, from the next turn on.
+Use `ish code --resume ID` to load a stored session. Use `--mode plan` to start
+an interactive session that asks for plan approval before making changes.
+Project settings require folder trust before their full rules and hooks are used; `ish code trust`
+shows what a folder asks for and asks you.
 
-### Provider settings
+On Windows no command line is read into permission rules, so a command `allow` rule never applies there: in `ask` mode
+each command is asked about. `reject` and `ask` rules still hold.
 
-- `ISH_MODEL` (or `OPENAI_MODEL` / `AZURE_AI_MODEL`) selects the model.
-- `OPENAI_BASE_URL` selects an OpenAI-compatible endpoint, including
-  Azure-compatible services.
-- `OPENAI_API_KEY` or `AZURE_AI_API_KEY` holds the key.
+## Coming from ish-code 0.2.0
 
-### Benchmarking
+The separate `ish-code` 0.2.0 binary is now `ish code`. What differs:
 
-- Launch one process per task, with the same task, workspace and model
-  settings for each arm, and grade the resulting workspace independently.
-- Measure process wall time around the whole command.
-- `AgentResult` duration and model-call usage are separate measurements; their
-  difference is not pure harness CPU time.
+- Subagents and planning are off unless you ask for them (`--subagents`, `--planner`).
+- There is no turn limit unless you give `--max-turns` (it was 25).
+- `run` does not expand `@path` mentions.
+- `--output-format json` prints one line with the run's result, not the whole `AgentResult`.
+- `--mode` no longer takes `allow` or `safe`; the modes are `auto`, `ask`, `readonly` and `plan`. A headless run refuses
+  `ask`, and `plan` is for interactive sessions.
+- An Azure AI key is read from `AZURE_AI_KEY`. `AZURE_AI_API_KEY` is not read: rename it.
+- The interactive session, `serve-acp` and `serve-mcp` run shell commands in the workspace sandbox by default, without
+  network, where the system has one (see below).
+
+## Sandboxes
+
+Local workspace confinement is available on supported Linux and macOS hosts. `--sandbox` takes
+`off`, `workspace`, `workspace_network`, `container` or `container_network`. The interactive session,
+`serve-acp` and `serve-mcp` default to `workspace`; `run` and `eval` default to `off`. For a local
+container, install Docker or Podman and select an image with a POSIX shell:
+
+```sh
+ish code --sandbox container --sandbox-image python:3.12-slim
+```
+
+`container_network` enables container network access. ish has no cloud sandbox service.
+The OS sandbox was not tested against deliberate breakout attempts. Do not rely on it alone
+for untrusted code. See the [documentation](https://ish-harness.github.io/) for session,
+permission and sandbox details.
