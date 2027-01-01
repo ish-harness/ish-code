@@ -6,10 +6,10 @@ coding UI, which will use ACP and session events.
 
 ## Install
 
-For 0.2.1, install the CLI from Cargo:
+For 0.2.3, install the CLI from Cargo:
 
 ```sh
-cargo install ish-cli --version 0.2.1
+cargo install ish-cli --version 0.2.3
 ish --version
 ish code --help
 ```
